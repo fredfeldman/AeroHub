@@ -1,5 +1,17 @@
 # Storage, Retention, and Query Reliability
 
+## Current Runtime Store (SQLite)
+
+The API now uses `SqliteRecordStore` (`aerohub.db`); the JSONL store described below remains available for tests and inspection.
+
+- **Location:** `%LOCALAPPDATA%\AeroHub\data\store` by default, overridable with `Storage:DataDirectory`. Data from the legacy `data/store` folder beside the executable is copied on first start.
+- **Timestamps:** all time columns are stored as UTC ISO-8601 text so text comparisons match real time order. A one-time migration (`PRAGMA user_version = 1`) rewrites rows saved by older builds with non-UTC offsets.
+- **IDs:** message sequences continue from the highest persisted sequence (`IMessageSequence`), and import diagnostic IDs are GUID-based, so a restart never reissues an ID that `INSERT OR IGNORE` would silently drop.
+- **Scheduled retention:** `StorageRetentionService` applies retention at startup and every `Storage:Retention:IntervalHours` (default 6) using `MessageDays` (30), `TrackDays` (30) and `DiagnosticDays` (14). Set `Storage:Retention:Enabled` to `false` to rely on the manual endpoint only. Retention days are clamped to 1-3650.
+- **Exports:** export names are reduced to a single safe folder name; `.` and `..` fall back to `snapshot`.
+- **Imports:** source timestamps more than 5 minutes ahead of the receive time are quarantined with `IMPORT_TIMESTAMP_IN_FUTURE`, and a failed or cancelled import ends as `Failed`/`Offline` instead of staying in `Starting`. Starting an import that is already running is rejected.
+
+
 Sprint 10 adds a local JSONL-backed record store under the existing runtime pipeline. It is intentionally simple and inspectable while the data model is still changing.
 
 ## Storage Decision

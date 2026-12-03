@@ -73,6 +73,14 @@ public sealed class JsonlRecordStore : IRecordStore
         }
     }
 
+    public long GetMaxMessageSequence()
+    {
+        lock (_gate)
+        {
+            return _messages.Count == 0 ? 0 : _messages.Max(message => message.Sequence);
+        }
+    }
+
     public bool SaveTrack(AircraftTrackSnapshot track)
     {
         lock (_gate)
@@ -246,9 +254,9 @@ public sealed class JsonlRecordStore : IRecordStore
     {
         lock (_gate)
         {
-            var messageCutoff = utcNow.AddDays(-Math.Max(1, policy.MessageRetentionDays));
-            var trackCutoff = utcNow.AddDays(-Math.Max(1, policy.TrackRetentionDays));
-            var diagnosticCutoff = utcNow.AddDays(-Math.Max(1, policy.DiagnosticRetentionDays));
+            var messageCutoff = StorageRules.RetentionCutoff(utcNow, policy.MessageRetentionDays);
+            var trackCutoff = StorageRules.RetentionCutoff(utcNow, policy.TrackRetentionDays);
+            var diagnosticCutoff = StorageRules.RetentionCutoff(utcNow, policy.DiagnosticRetentionDays);
             var beforeMessages = _messages.Count;
             var beforeTracks = _tracks.Count;
             var beforeDiagnostics = _diagnostics.Count;
@@ -314,8 +322,7 @@ public sealed class JsonlRecordStore : IRecordStore
     {
         lock (_gate)
         {
-            var safeName = string.Join("-", exportName.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
-            var exportPath = Path.Combine(_rootPath, "exports", string.IsNullOrWhiteSpace(safeName) ? "snapshot" : safeName);
+            var exportPath = Path.Combine(_rootPath, "exports", StorageRules.SafeExportName(exportName));
             Directory.CreateDirectory(exportPath);
             RewriteRecords(Path.Combine(exportPath, "messages.jsonl"), _messages);
             RewriteRecords(Path.Combine(exportPath, "aircraft-tracks.jsonl"), _tracks.Values.OrderBy(track => track.AircraftIdentifier));

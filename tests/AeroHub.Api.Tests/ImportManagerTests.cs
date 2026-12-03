@@ -174,9 +174,11 @@ public class ImportManagerTests
         Assert.Empty(trackStore.GetCurrentTracks());
     }
 
+    // Just after the newest sample-fixture timestamp, so fixture records are neither in the
+    // future (quarantined) nor older than the default 15-minute stale window.
     private sealed class TestClock : IClock
     {
-        public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
+        public DateTimeOffset UtcNow => new(2026, 9, 11, 14, 25, 0, TimeSpan.Zero);
     }
 
     private sealed class NullAircraftRegistryLookup : IAircraftRegistryLookup

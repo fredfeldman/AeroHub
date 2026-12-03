@@ -8,6 +8,9 @@ public interface IRecordStore
 
     IReadOnlyList<NormalizedAviationMessage> GetRecentMessages(int limit);
 
+    /// <summary>Highest persisted message sequence, or 0 when there are no messages.</summary>
+    long GetMaxMessageSequence();
+
     bool SaveTrack(AircraftTrackSnapshot track);
 
     IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks(DateTimeOffset utcNow, TimeSpan staleAfter);

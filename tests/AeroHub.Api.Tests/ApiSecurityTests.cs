@@ -2,11 +2,10 @@ using System.Net;
 using System.Text.Json;
 using AeroHub.Api.Security;
 using AeroHub.Infrastructure;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace AeroHub.Api.Tests;
 
-public class ApiSecurityTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public class ApiSecurityTests(AeroHubApiFactory factory) : IClassFixture<AeroHubApiFactory>
 {
     [Theory]
     [InlineData("http://localhost:5173")]

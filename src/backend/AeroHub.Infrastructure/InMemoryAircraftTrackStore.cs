@@ -3,25 +3,26 @@ using AeroHub.Core;
 
 namespace AeroHub.Infrastructure;
 
-public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recordStore = null) : IAircraftTrackStore
+public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recordStore = null, ISettingsStore? settingsStore = null) : IAircraftTrackStore
 {
-    private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(15);
     private readonly object _gate = new();
     private readonly Dictionary<string, AircraftTrackSnapshot> _tracks = new(StringComparer.OrdinalIgnoreCase);
+    private bool _hydrated;
+    private int _upsertsSincePrune;
 
     public event EventHandler<AircraftTrackSnapshot>? TrackUpdated;
+
+    private TimeSpan StaleAfter => TrackStaleness.Resolve(settingsStore);
 
     public IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks()
     {
         lock (_gate)
         {
-            IEnumerable<AircraftTrackSnapshot> sourceTracks = _tracks.Count == 0 && recordStore is not null
-                ? recordStore.GetCurrentTracks(clock.UtcNow, StaleAfter)
-                : _tracks.Values;
+            EnsureHydrated();
+            PruneStale();
 
-            return sourceTracks
+            return _tracks.Values
                 .Select(ApplyStaleState)
-                .Where(track => !track.IsStale)
                 .OrderBy(track => track.AircraftIdentifier)
                 .ToArray();
         }
@@ -33,6 +34,14 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
 
         lock (_gate)
         {
+            // Load persisted tracks first so the out-of-order check sees them too.
+            EnsureHydrated();
+
+            if (++_upsertsSincePrune >= TrackStaleness.PruneEveryUpserts)
+            {
+                PruneStale();
+            }
+
             if (_tracks.TryGetValue(track.AircraftIdentifier, out var existing))
             {
                 if (existing.UpdatedAtUtc >= track.UpdatedAtUtc)
@@ -82,6 +91,46 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             RemoteIdOperatorIdType = incoming.RemoteIdOperatorIdType ?? existing.RemoteIdOperatorIdType,
             RemoteIdOperationTypeSource = incoming.RemoteIdOperationTypeSource ?? existing.RemoteIdOperationTypeSource
         };
+    }
+
+    /// <summary>
+    /// After a restart, seed memory with the still-fresh tracks from the record store once.
+    /// Previously the store was only consulted while memory was empty, so the first live
+    /// update made every restored track vanish.
+    /// </summary>
+    private void EnsureHydrated()
+    {
+        if (_hydrated)
+        {
+            return;
+        }
+
+        _hydrated = true;
+
+        if (recordStore is null)
+        {
+            return;
+        }
+
+        foreach (var persisted in recordStore.GetCurrentTracks(clock.UtcNow, StaleAfter))
+        {
+            if (!_tracks.TryGetValue(persisted.AircraftIdentifier, out var existing) || existing.UpdatedAtUtc < persisted.UpdatedAtUtc)
+            {
+                _tracks[persisted.AircraftIdentifier] = persisted;
+            }
+        }
+    }
+
+    /// <summary>Drops expired tracks so memory doesn't grow with every aircraft ever seen.</summary>
+    private void PruneStale()
+    {
+        _upsertsSincePrune = 0;
+        var cutoff = clock.UtcNow - StaleAfter;
+
+        foreach (var identifier in _tracks.Where(pair => pair.Value.UpdatedAtUtc < cutoff).Select(pair => pair.Key).ToArray())
+        {
+            _tracks.Remove(identifier);
+        }
     }
 
     private AircraftTrackSnapshot ApplyStaleState(AircraftTrackSnapshot track)

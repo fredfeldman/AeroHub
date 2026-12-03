@@ -26,8 +26,13 @@ builder.Services.AddSignalR()
         options.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     });
 builder.Services.AddSingleton<IClock, SystemClock>();
-builder.Services.AddSingleton<ISettingsStore>(_ => new JsonSettingsStore(Path.Combine(AppContext.BaseDirectory, "data", "store")));
-builder.Services.AddSingleton<IRecordStore>(_ => new SqliteRecordStore(Path.Combine(AppContext.BaseDirectory, "data", "store", "aerohub.db")));
+// Resolved lazily from IConfiguration so tests (and operators) can point Storage:DataDirectory elsewhere.
+builder.Services.AddSingleton(services => AeroHubDataDirectory.Resolve(
+    services.GetRequiredService<IConfiguration>(),
+    services.GetRequiredService<ILoggerFactory>().CreateLogger<AeroHubDataDirectory>()));
+builder.Services.AddSingleton<ISettingsStore>(services => new JsonSettingsStore(services.GetRequiredService<AeroHubDataDirectory>().Path));
+builder.Services.AddSingleton<IRecordStore>(services => new SqliteRecordStore(Path.Combine(services.GetRequiredService<AeroHubDataDirectory>().Path, "aerohub.db")));
+builder.Services.AddSingleton<IMessageSequence, MessageSequence>();
 builder.Services.AddSingleton<IMessageBus, InMemoryMessageBus>();
 builder.Services.AddSingleton<IAcarsMessageParser, AcarsMessageParser>();
 builder.Services.AddSingleton<IFixtureReplayService, FixtureReplayService>();
@@ -53,6 +58,7 @@ builder.Services.AddSingleton<IDump1090NetworkImportManager, Dump1090NetworkImpo
 builder.Services.AddSingleton<IFeederManager, FlightAwareFeederManager>();
 builder.Services.AddSingleton<IWefaxReplayService, SyntheticWefaxReplayService>();
 builder.Services.AddHostedService<SignalRMessageBroadcaster>();
+builder.Services.AddHostedService<StorageRetentionService>();
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
