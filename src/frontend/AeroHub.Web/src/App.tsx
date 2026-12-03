@@ -7,6 +7,7 @@ import helicopterIconUrl from './assets/aircraft-icons/helicopter.png'
 import turbopropIconUrl from './assets/aircraft-icons/turboprop.png'
 import unknownTypeIconUrl from './assets/aircraft-icons/unknown.png'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { escapeHtml } from './escapeHtml.ts'
 import './App.css'
 
 // Center of Maidenhead grid locator EM13pc (near Allen, TX)
@@ -218,7 +219,7 @@ function exportTracksAsGeoJson(tracks: AircraftTrack[]) {
   const geojson = {
     type: 'FeatureCollection',
     features: tracks
-      .filter((track) => track.latitude !== undefined && track.longitude !== undefined)
+      .filter((track) => track.latitude != null && track.longitude != null)
       .map((track) => ({
         type: 'Feature',
         geometry: {
@@ -874,7 +875,7 @@ function App() {
         return false
       }
 
-      if (positionOnlyFilter && (track.latitude === undefined || track.longitude === undefined)) {
+      if (positionOnlyFilter && (track.latitude == null || track.longitude == null)) {
         return false
       }
 
@@ -1871,7 +1872,7 @@ function App() {
           <div className="panel-heading">
             <h2>Map</h2>
             <span>
-              {mapTracks.filter((track) => track.latitude !== undefined && track.longitude !== undefined).length} positioned / {mapTracks.length} tracks
+              {mapTracks.filter((track) => track.latitude != null && track.longitude != null).length} positioned / {mapTracks.length} tracks
             </span>
           </div>
           <div className="map-toggles">
@@ -2696,7 +2697,7 @@ function getSondeIcon(sonde: SondeTrack, isSelected: boolean) {
 
   return L.divIcon({
     className: isSelected ? 'sonde-marker-icon selected' : 'sonde-marker-icon',
-    html: `<span class="sonde-symbol" title="RadioSonde ${sonde.serial}">${svg}</span>`,
+    html: `<span class="sonde-symbol" title="RadioSonde ${escapeHtml(sonde.serial)}">${svg}</span>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     popupAnchor: [0, -size / 2],
@@ -2730,7 +2731,7 @@ function getNavaidIcon(navaid: Navaid, isSelected: boolean) {
 
   return L.divIcon({
     className: isSelected ? 'navaid-marker-icon selected' : 'navaid-marker-icon',
-    html: `<div class="navaid-symbol-wrapper">${svg}<span class="navaid-label" style="border-color:${color};">${navaid.identifier}</span></div>`,
+    html: `<div class="navaid-symbol-wrapper">${svg}<span class="navaid-label" style="border-color:${color};">${escapeHtml(navaid.identifier)}</span></div>`,
     iconSize: [width, height],
     iconAnchor: [width / 2, size / 2],
     popupAnchor: [0, -size / 2],
@@ -2836,14 +2837,26 @@ function AircraftMap({
   }, [])
 
   useEffect(() => {
-    const copyHex = (hex: string) => {
-      void copyToClipboard(hex)
+    // Popup "Copy hex" buttons carry the id in a data attribute; a delegated listener
+    // avoids inline onclick handlers that would execute identifier text as script.
+    const container = containerRef.current
+
+    if (!container) {
+      return
     }
 
-    ;(window as unknown as { aeroHubCopyHex?: (hex: string) => void }).aeroHubCopyHex = copyHex
+    const handleClick = (event: MouseEvent) => {
+      const button = (event.target as Element | null)?.closest<HTMLElement>('[data-copy-hex]')
+
+      if (button?.dataset.copyHex) {
+        void copyToClipboard(button.dataset.copyHex)
+      }
+    }
+
+    container.addEventListener('click', handleClick)
 
     return () => {
-      delete (window as unknown as { aeroHubCopyHex?: (hex: string) => void }).aeroHubCopyHex
+      container.removeEventListener('click', handleClick)
     }
   }, [])
 
@@ -2964,7 +2977,7 @@ function AircraftMap({
 
     const seenIds = new Set<string>()
     const zoom = map.getZoom()
-    const validTracks = tracks.filter((track) => track.latitude !== undefined && track.longitude !== undefined)
+    const validTracks = tracks.filter((track) => track.latitude != null && track.longitude != null)
     const enableClustering = showClustering && zoom < 9 && validTracks.length > 3
 
     const renderAircraftMarker = (track: AircraftTrack) => {
@@ -2974,7 +2987,7 @@ function AircraftMap({
       const distance = distanceMilesFromCenter(track.latitude!, track.longitude!)
       const bearing = bearingDegreesFromCenter(track.latitude!, track.longitude!)
       const sourceLabel = track.provenance?.sourceName ?? track.sourceType ?? track.sourceId
-      const popupHtml = `<strong>${label}</strong> <span class="source-badge">${track.sourceId}</span><br />${track.registration ?? 'Unregistered'} / ${track.aircraftType ?? describeEmitterCategory(track.emitterCategory)}<br />${track.aircraftIdentifier} / ${track.confidence} / ${classifyAircraft(track)}<br />Source: <em>${sourceLabel}</em><br />${track.altitudeFeet?.toLocaleString() ?? 'n/a'} ft / ${track.groundSpeedKnots?.toFixed(0) ?? 'n/a'} kt / ${track.trackDegrees?.toFixed(0) ?? 'n/a'}\u00b0<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(track.updatedAtUtc)} (updated ${formatTime(track.updatedAtUtc)})<br /><button type="button" onclick="window.aeroHubCopyHex && window.aeroHubCopyHex('${track.aircraftIdentifier}')">Copy hex</button>`
+      const popupHtml = `<strong>${escapeHtml(label)}</strong> <span class="source-badge">${escapeHtml(track.sourceId)}</span><br />${escapeHtml(track.registration ?? 'Unregistered')} / ${escapeHtml(track.aircraftType ?? describeEmitterCategory(track.emitterCategory))}<br />${escapeHtml(track.aircraftIdentifier)} / ${escapeHtml(track.confidence)} / ${escapeHtml(classifyAircraft(track))}<br />Source: <em>${escapeHtml(sourceLabel)}</em><br />${track.altitudeFeet?.toLocaleString() ?? 'n/a'} ft / ${track.groundSpeedKnots?.toFixed(0) ?? 'n/a'} kt / ${track.trackDegrees?.toFixed(0) ?? 'n/a'}\u00b0<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(track.updatedAtUtc)} (updated ${formatTime(track.updatedAtUtc)})<br /><button type="button" data-copy-hex="${escapeHtml(track.aircraftIdentifier)}">Copy hex</button>`
       const icon = getAircraftIcon(track, isSelected)
       const existing = markersRef.current.get(track.aircraftIdentifier)
 
@@ -3039,7 +3052,7 @@ function AircraftMap({
           seenIds.add(clusterId)
           const containsSelected = Boolean(selectedAircraftId && cluster.tracks.some((item) => item.aircraftIdentifier === selectedAircraftId))
           const icon = getClusterIcon(cluster.tracks.length, containsSelected)
-          const popupHtml = `<strong>Group of ${cluster.tracks.length} aircraft</strong><br />${cluster.tracks.map((item) => item.callsign ?? item.aircraftIdentifier).slice(0, 5).join(', ')}${cluster.tracks.length > 5 ? '\u2026' : ''}`
+          const popupHtml = `<strong>Group of ${cluster.tracks.length} aircraft</strong><br />${cluster.tracks.map((item) => escapeHtml(item.callsign ?? item.aircraftIdentifier)).slice(0, 5).join(', ')}${cluster.tracks.length > 5 ? '\u2026' : ''}`
           const existing = markersRef.current.get(clusterId)
 
           for (const track of cluster.tracks) {
@@ -3069,7 +3082,7 @@ function AircraftMap({
     }
 
     for (const sonde of sondes) {
-      if (sonde.latitude === undefined || sonde.longitude === undefined) {
+      if (sonde.latitude == null || sonde.longitude == null) {
         continue
       }
 
@@ -3079,7 +3092,7 @@ function AircraftMap({
       const distance = distanceMilesFromCenter(sonde.latitude, sonde.longitude)
       const bearing = bearingDegreesFromCenter(sonde.latitude, sonde.longitude)
       const altFt = sonde.altitudeMeters ? Math.round(sonde.altitudeMeters * 3.28084) : undefined
-      const popupHtml = `<strong>🎈 RadioSonde ${sonde.serial}</strong><br />Type: ${sonde.sondeType ?? 'Unknown'}<br />Alt: ${sonde.altitudeMeters?.toLocaleString() ?? 'n/a'} m (${altFt?.toLocaleString() ?? 'n/a'} ft)<br />Ascent: ${sonde.ascentRateMetersPerSecond !== undefined ? (sonde.ascentRateMetersPerSecond > 0 ? '+' : '') + sonde.ascentRateMetersPerSecond.toFixed(1) + ' m/s' : 'n/a'}<br />PTU: ${sonde.temperatureCelsius?.toFixed(1) ?? 'n/a'} \u00b0C / ${sonde.humidityPercent?.toFixed(1) ?? 'n/a'} % RH / ${sonde.pressureHpa?.toFixed(1) ?? 'n/a'} hPa<br />Freq: ${sonde.frequencyMHz?.toFixed(3) ?? 'n/a'} MHz | Frame ${sonde.frameSequence ?? 'n/a'}<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(sonde.updatedAtUtc)} (updated ${formatTime(sonde.updatedAtUtc)})`
+      const popupHtml = `<strong>🎈 RadioSonde ${escapeHtml(sonde.serial)}</strong><br />Type: ${escapeHtml(sonde.sondeType ?? 'Unknown')}<br />Alt: ${sonde.altitudeMeters?.toLocaleString() ?? 'n/a'} m (${altFt?.toLocaleString() ?? 'n/a'} ft)<br />Ascent: ${sonde.ascentRateMetersPerSecond != null ? (sonde.ascentRateMetersPerSecond > 0 ? '+' : '') + sonde.ascentRateMetersPerSecond.toFixed(1) + ' m/s' : 'n/a'}<br />PTU: ${sonde.temperatureCelsius?.toFixed(1) ?? 'n/a'} \u00b0C / ${sonde.humidityPercent?.toFixed(1) ?? 'n/a'} % RH / ${sonde.pressureHpa?.toFixed(1) ?? 'n/a'} hPa<br />Freq: ${sonde.frequencyMHz?.toFixed(3) ?? 'n/a'} MHz | Frame ${sonde.frameSequence ?? 'n/a'}<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(sonde.updatedAtUtc)} (updated ${formatTime(sonde.updatedAtUtc)})`
       const icon = getSondeIcon(sonde, isSelected)
       const existing = markersRef.current.get(id)
 
@@ -3105,7 +3118,7 @@ function AircraftMap({
         const id = `navaid-${navaid.identifier}`
         seenIds.add(id)
         const isSelected = id === selectedAircraftId
-        const popupHtml = `<strong>📡 ${navaid.identifier} &mdash; ${navaid.name}</strong><br />Type: <strong>${navaid.type}</strong><br />Freq: ${navaid.frequencyMHz.toFixed(2)} MHz<br />${navaid.associatedAirport ? `Airport: ${navaid.associatedAirport}<br />` : ''}${navaid.elevationFeet ? `Elevation: ${navaid.elevationFeet.toLocaleString()} ft<br />` : ''}${navaid.distanceMilesFromCenter.toFixed(1)} mi @ ${navaid.bearingDegreesFromCenter.toFixed(0)}\u00b0 from center<br />${navaid.usageNotes ? `<em>${navaid.usageNotes}</em>` : ''}`
+        const popupHtml = `<strong>📡 ${escapeHtml(navaid.identifier)} &mdash; ${escapeHtml(navaid.name)}</strong><br />Type: <strong>${escapeHtml(navaid.type)}</strong><br />Freq: ${navaid.frequencyMHz.toFixed(2)} MHz<br />${navaid.associatedAirport ? `Airport: ${escapeHtml(navaid.associatedAirport)}<br />` : ''}${navaid.elevationFeet ? `Elevation: ${navaid.elevationFeet.toLocaleString()} ft<br />` : ''}${navaid.distanceMilesFromCenter.toFixed(1)} mi @ ${navaid.bearingDegreesFromCenter.toFixed(0)}\u00b0 from center<br />${navaid.usageNotes ? `<em>${escapeHtml(navaid.usageNotes)}</em>` : ''}`
         const icon = getNavaidIcon(navaid, isSelected)
         const existing = markersRef.current.get(id)
 
@@ -3168,7 +3181,7 @@ function AircraftMap({
 
     async function loadHistory() {
       try {
-        const response = await fetch(`/api/aircraft/${selectedAircraftId}/history?limit=300`)
+        const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/history?limit=300`)
 
         if (!response.ok || cancelled) {
           return
@@ -3237,7 +3250,8 @@ function AircraftListPanel({
   const selectedTrack = sortedTracks.find((track) => track.aircraftIdentifier === selectedAircraftId)
 
   useEffect(() => {
-    if (!selectedAircraftId) {
+    // Photos exist only for ICAO hex addresses; Remote ID, sonde and navaid ids are never looked up.
+    if (!selectedAircraftId || !/^[0-9a-f]{6}$/i.test(selectedAircraftId)) {
       setPhoto(null)
       setPhotoState('idle')
       return
@@ -3249,7 +3263,7 @@ function AircraftListPanel({
 
     async function loadPhoto() {
       try {
-        const response = await fetch(`/api/aircraft/${selectedAircraftId}/photo`)
+        const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/photo`)
 
         if (cancelled) {
           return
@@ -3487,8 +3501,8 @@ function formatHz(value: number) {
   return `${value.toFixed(0)} Hz`
 }
 
-function formatCoordinate(latitude?: number, longitude?: number) {
-  if (latitude === undefined || longitude === undefined) {
+function formatCoordinate(latitude?: number | null, longitude?: number | null) {
+  if (latitude == null || longitude == null) {
     return 'n/a'
   }
 
@@ -3530,7 +3544,7 @@ function RadioSondePanel({
                   <span className="sonde-badge">{sonde.burstKill ? 'BURST DETECTED' : 'IN FLIGHT'}</span>
                 </div>
                 <span>
-                  Alt: {sonde.altitudeMeters?.toLocaleString() ?? 'n/a'} m ({altFt?.toLocaleString() ?? 'n/a'} ft) / Ascent: {sonde.ascentRateMetersPerSecond !== undefined ? (sonde.ascentRateMetersPerSecond > 0 ? '+' : '') + sonde.ascentRateMetersPerSecond.toFixed(1) + ' m/s' : 'n/a'}
+                  Alt: {sonde.altitudeMeters?.toLocaleString() ?? 'n/a'} m ({altFt?.toLocaleString() ?? 'n/a'} ft) / Ascent: {sonde.ascentRateMetersPerSecond != null ? (sonde.ascentRateMetersPerSecond > 0 ? '+' : '') + sonde.ascentRateMetersPerSecond.toFixed(1) + ' m/s' : 'n/a'}
                 </span>
                 <span>
                   PTU: {sonde.temperatureCelsius?.toFixed(1) ?? 'n/a'} &deg;C / {sonde.humidityPercent?.toFixed(1) ?? 'n/a'} % RH / {sonde.pressureHpa?.toFixed(1) ?? 'n/a'} hPa

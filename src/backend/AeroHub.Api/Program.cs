@@ -1,5 +1,6 @@
 using AeroHub.Contracts;
 using AeroHub.Api.Hubs;
+using AeroHub.Api.Security;
 using AeroHub.Api.Services;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
@@ -11,14 +12,18 @@ var startedAtUtc = DateTimeOffset.UtcNow;
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+// Null-valued properties are omitted so the frontend's optional (`?:`) fields arrive as
+// undefined rather than null, matching the TypeScript types and their `=== undefined` checks.
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
 });
 builder.Services.AddSignalR()
     .AddJsonProtocol(options =>
     {
         options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+        options.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     });
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddSingleton<ISettingsStore>(_ => new JsonSettingsStore(Path.Combine(AppContext.BaseDirectory, "data", "store")));
@@ -55,9 +60,7 @@ builder.Services.AddCors(options =>
         policy.AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials()
-            .SetIsOriginAllowed(origin =>
-                origin.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase)
-                || origin.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase));
+            .SetIsOriginAllowed(LocalOriginPolicy.IsAllowedOrigin);
     });
 });
 
@@ -69,6 +72,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseLocalOriginPolicy();
 app.UseCors();
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -185,6 +189,13 @@ app.MapGet("/api/aircraft/{aircraftIdentifier}/history", (string aircraftIdentif
 
 app.MapGet("/api/aircraft/{aircraftIdentifier}/photo", async (string aircraftIdentifier, IAircraftPhotoLookup photoLookup, CancellationToken cancellationToken) =>
 {
+    // Only ICAO 24-bit hex addresses are sent to planespotters; Remote ID serials,
+    // sonde/navaid ids and anything else never leave the machine.
+    if (!PlanespottersPhotoLookup.IsIcaoHexAddress(aircraftIdentifier))
+    {
+        return Results.NotFound();
+    }
+
     var photo = await photoLookup.GetPhotoAsync(aircraftIdentifier, cancellationToken);
     return photo is null ? Results.NotFound() : Results.Ok(photo);
 })
@@ -355,6 +366,9 @@ app.MapPost("/api/hardware-sources/{sourceId}/simulate/{scenario}", async (strin
 
 app.MapHub<AeroHubHub>("/hubs/aerohub");
 
+// Unknown API/hub routes must 404 rather than fall through to the SPA's index.html.
+app.MapFallback("/api/{**path}", () => Results.NotFound());
+app.MapFallback("/hubs/{**path}", () => Results.NotFound());
 app.MapFallbackToFile("index.html");
 
 app.Run();
