@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'packaging-common.ps1')
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backendProject = Join-Path $repoRoot 'src/backend/AeroHub.Api/AeroHub.Api.csproj'
@@ -13,46 +14,48 @@ $frontendRoot = Join-Path $repoRoot 'src/frontend/AeroHub.Web'
 $outputPath = Join-Path $repoRoot $OutputRoot
 $publishPath = Join-Path $outputPath 'publish'
 
-Set-Location $frontendRoot
-npm install
-npm run build
+Push-Location $repoRoot
+try {
+    Build-AeroHubFrontend -FrontendRoot $frontendRoot
 
-Set-Location $repoRoot
-if (Test-Path $outputPath) {
-    Remove-Item -Recurse -Force $outputPath
-}
-New-Item -ItemType Directory -Force -Path $publishPath | Out-Null
+    if (Test-Path $outputPath) {
+        Remove-Item -Recurse -Force $outputPath
+    }
+    New-Item -ItemType Directory -Force -Path $publishPath | Out-Null
 
-dotnet publish $backendProject `
-    --configuration $Configuration `
-    --runtime $Runtime `
-    --self-contained true `
-    --output $publishPath `
-    --nologo
+    Write-Host 'Publishing self-contained backend...'
+    Invoke-Native dotnet publish $backendProject `
+        --configuration $Configuration `
+        --runtime $Runtime `
+        --self-contained true `
+        --output $publishPath `
+        --nologo
 
-New-Item -ItemType Directory -Force -Path (Join-Path $publishPath 'wwwroot') | Out-Null
-Copy-Item -Recurse -Force (Join-Path $frontendRoot 'dist/*') (Join-Path $publishPath 'wwwroot')
+    Copy-AeroHubFrontend -FrontendRoot $frontendRoot -WebRoot (Join-Path $publishPath 'wwwroot')
+    # The aircraft registry database and sample imports are looked up under fixtures/
+    # relative to the executable, so they have to ship with the app.
+    Copy-Item -Recurse -Force (Join-Path $repoRoot 'fixtures') (Join-Path $publishPath 'fixtures')
 
-if (-not $SkipInstallerCompiler) {
-    $iscc = Get-Command iscc -ErrorAction SilentlyContinue
-    if (-not $iscc) {
-        $innoCandidates = @(
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6/ISCC.exe')
-        )
-        $innoPath = $innoCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if ($innoPath) {
-            $iscc = Get-Item $innoPath
+    if (-not $SkipInstallerCompiler) {
+        $isccPath = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+        if (-not $isccPath) {
+            $isccPath = @(
+                (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'),
+                (Join-Path $env:ProgramFiles 'Inno Setup 6/ISCC.exe')
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
         }
-    }
-    if (-not $iscc) {
-        throw 'Inno Setup Compiler (iscc.exe) was not found. Install Inno Setup or rerun with -SkipInstallerCompiler.'
+        if (-not $isccPath) {
+            throw 'Inno Setup Compiler (iscc.exe) was not found. Install Inno Setup or rerun with -SkipInstallerCompiler.'
+        }
+
+        Invoke-Native $isccPath (Join-Path $repoRoot 'installer/AeroHub.iss')
     }
 
-    & $iscc.Source (Join-Path $repoRoot 'installer/AeroHub.iss')
+    Write-Host "Published application: $publishPath"
+    if (-not $SkipInstallerCompiler) {
+        Write-Host "Installer created in: $(Join-Path $outputPath 'setup')"
+    }
 }
-
-Write-Host "Published application: $publishPath"
-if (-not $SkipInstallerCompiler) {
-    Write-Host "Installer created in: $(Join-Path $outputPath 'setup')"
+finally {
+    Pop-Location
 }

@@ -93,10 +93,20 @@ dotnet restore .\src\backend\AeroHub.slnx
 dotnet build .\src\backend\AeroHub.slnx
 dotnet test .\src\backend\AeroHub.slnx
 Set-Location .\src\frontend\AeroHub.Web
-npm install
+npm ci
 npm run typecheck
 npm run lint
+npm test
 npm run build
+```
+
+The same checks run in GitHub Actions on every push to `main` and every pull request (`.github/workflows/ci.yml`).
+
+An opt-in soak test runs the API in-process under a busy-sky load. It fails if memory keeps growing or the live client falls behind, and it is skipped unless `AEROHUB_SOAK_SECONDS` is set:
+
+```powershell
+$env:AEROHUB_SOAK_SECONDS = 600
+dotnet test .\tests\AeroHub.Api.Tests --filter Category=Soak --logger "console;verbosity=detailed"
 ```
 
 ## Windows Installer

@@ -31,4 +31,4 @@ Name: "{commondesktop}\AeroHub"; Filename: "{app}\{#MyAppExeName}"; Parameters: 
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--urls http://localhost:5157"; Description: "Launch AeroHub"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--urls http://localhost:5157"; WorkingDir: "{app}"; Description: "Launch AeroHub"; Flags: nowait postinstall skipifsilent

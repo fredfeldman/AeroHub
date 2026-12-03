@@ -7,7 +7,11 @@ using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
 using System.Text.Json.Serialization;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AeroHubContentRoot.Resolve(),
+});
 var startedAtUtc = DateTimeOffset.UtcNow;
 
 builder.Services.AddEndpointsApiExplorer();
