@@ -1,12 +1,14 @@
-import { HubConnectionBuilder, HubConnectionState } from '@microsoft/signalr'
-import { useEffect, useMemo, useState } from 'react'
+import { HubConnectionState } from '@microsoft/signalr'
+import { useEffect, useState } from 'react'
 import { apiPath, getJson, requireJson, send } from './api/http.ts'
-import { createRfStream } from './features/rf/rfStream.ts'
-import { AircraftListPanel } from './features/aircraft/AircraftListPanel.tsx'
+import { connectHub } from './realtime/hubClient.ts'
+import { createLiveStores } from './realtime/liveStores.ts'
+import { LiveStoresContext } from './realtime/LiveStoresContext.ts'
+import { StoreValue } from './realtime/StoreValue.tsx'
+import { useStore } from './realtime/store.ts'
+import { MapPanel } from './features/map/MapPanel.tsx'
 import { AircraftTrackTable } from './features/aircraft/AircraftTrackTable.tsx'
-import { AIRCRAFT_CLASS_COLORS, ALL_AIRCRAFT_CLASSES, classifyAircraft } from './features/aircraft/classify.ts'
-import { exportTracksAsCsv, exportTracksAsGeoJson } from './features/aircraft/export.ts'
-import { mergeAircraftTracks, sortAircraftTracks, sortRemoteIdObservations } from './features/aircraft/tracks.ts'
+import { sortAircraftTracks, sortRemoteIdObservations } from './features/aircraft/tracks.ts'
 import { CommercialDronePanel } from './features/drones/CommercialDronePanel.tsx'
 import { FeederPanel } from './features/feeders/FeederPanel.tsx'
 import { sortFeederDiagnostics } from './features/feeders/sorting.ts'
@@ -16,7 +18,6 @@ import { Dump1090Panel } from './features/imports/Dump1090Panel.tsx'
 import { ExternalDecoderPanel } from './features/imports/ExternalDecoderPanel.tsx'
 import { ImportDiagnostics } from './features/imports/ImportDiagnostics.tsx'
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from './features/imports/sorting.ts'
-import { AircraftMap } from './features/map/AircraftMap.tsx'
 import { MessageDetail } from './features/messages/MessageDetail.tsx'
 import { MessageList } from './features/messages/MessageList.tsx'
 import { sortMessages } from './features/messages/sortMessages.ts'
@@ -32,58 +33,59 @@ import { StorageHistory } from './features/storage/StorageHistory.tsx'
 import { WefaxCanvas } from './features/wefax/WefaxCanvas.tsx'
 import { WefaxStatus } from './features/wefax/WefaxStatus.tsx'
 import { formatBytes } from './lib/format.ts'
-import type { AircraftClass, AircraftTrack, DecoderSettings, DecoderState, Dump1090ConnectionSnapshot, Dump1090FormState, ExternalDecoderDiagnostic, ExternalDecoderProcess, FeederDiagnostic, FeederStatus, HardwareSource, HardwareSourceDiagnostic, HealthState, HealthStatus, ImportDiagnostic, ImportState, Navaid, NormalizedAviationMessage, OperatorDiagnostics, RemoteIdObservation, RuntimeCatalog, RuntimeSource, SondeTrack, SourceState, SpectrumFrame, StorageSnapshot, StreamMetrics, WaterfallRows, WefaxDecoderState, WefaxImageLine, WefaxLineBatch, WefaxSyncState } from './types.ts'
+import type { AircraftTrack, DecoderSettings, DecoderState, Dump1090ConnectionSnapshot, Dump1090FormState, ExternalDecoderDiagnostic, ExternalDecoderProcess, FeederDiagnostic, FeederStatus, HardwareSource, HardwareSourceDiagnostic, HealthState, HealthStatus, ImportDiagnostic, ImportState, Navaid, NormalizedAviationMessage, OperatorDiagnostics, RemoteIdObservation, RuntimeSource, SondeTrack, SourceState, StorageSnapshot, StreamMetrics, WefaxDecoderState, WefaxSyncState } from './types.ts'
 import 'leaflet/dist/leaflet.css'
 import './App.css'
 
 function App() {
+  // Everything the hub pushes lives in external stores. App keeps only the setters for the
+  // fast feeds; the panels that show them subscribe themselves, so a track batch or a
+  // spectrum frame no longer re-renders the whole console.
+  const [live] = useState(createLiveStores)
   const [health, setHealth] = useState<HealthState>({ status: 'checking' })
   const [operatorDiagnostics, setOperatorDiagnostics] = useState<OperatorDiagnostics | null>(null)
-  const [catalog, setCatalog] = useState<RuntimeCatalog>({ sources: [], decoders: [], imports: [] })
-  const [importDiagnostics, setImportDiagnostics] = useState<ImportDiagnostic[]>([])
-  const [externalProcesses, setExternalProcesses] = useState<ExternalDecoderProcess[]>([])
-  const [externalDiagnostics, setExternalDiagnostics] = useState<ExternalDecoderDiagnostic[]>([])
-  const [messages, setMessages] = useState<NormalizedAviationMessage[]>([])
-  // Spectrum and waterfall data change many times a second, so they live outside React
-  // state; the canvases subscribe to this stream and repaint themselves.
-  const [rfStream] = useState(createRfStream)
-  const [streamMetrics, setStreamMetrics] = useState<StreamMetrics | null>(null)
-  const [aircraftTracks, setAircraftTracks] = useState<AircraftTrack[]>([])
-  const [remoteIdObservations, setRemoteIdObservations] = useState<RemoteIdObservation[]>([])
+  const catalog = useStore(live.catalog)
+  const setCatalog = live.catalog.set
+  const importDiagnostics = useStore(live.importDiagnostics)
+  const setImportDiagnostics = live.importDiagnostics.set
+  const externalProcesses = useStore(live.externalProcesses)
+  const setExternalProcesses = live.externalProcesses.set
+  const externalDiagnostics = useStore(live.externalDiagnostics)
+  const setExternalDiagnostics = live.externalDiagnostics.set
+  const messages = useStore(live.messages)
+  const setMessages = live.messages.set
+  const setStreamMetrics = live.streamMetrics.set
+  const setAircraftTracks = live.aircraftTracks.set
+  const setRemoteIdObservations = live.remoteIdObservations.set
   const [remoteIdImportState, setRemoteIdImportState] = useState('Idle')
-  const [sondeTracks, setSondeTracks] = useState<SondeTrack[]>([])
+  const setSondeTracks = live.sondeTracks.set
   const [navaids, setNavaids] = useState<Navaid[]>([])
-  const [selectedAircraftId, setSelectedAircraftId] = useState<string | null>(null)
-  const [showFlightTrack, setShowFlightTrack] = useState(true)
-  const [showRangeRings, setShowRangeRings] = useState(true)
-  const [showNavaids, setShowNavaids] = useState(true)
-  const [showClustering, setShowClustering] = useState(true)
-  const [showLastHourOnly, setShowLastHourOnly] = useState(true)
-  const [followSelectedAircraft, setFollowSelectedAircraft] = useState(false)
-  const [classFilter, setClassFilter] = useState<AircraftClass[]>(ALL_AIRCRAFT_CLASSES)
-  const [positionOnlyFilter, setPositionOnlyFilter] = useState(false)
-  const [minAltitudeFilter, setMinAltitudeFilter] = useState('')
-  const [maxAltitudeFilter, setMaxAltitudeFilter] = useState('')
-  const [nowTick, setNowTick] = useState(() => Date.now())
-  const [wefaxState, setWefaxState] = useState<WefaxDecoderState | null>(null)
-  const [wefaxLines, setWefaxLines] = useState<WefaxImageLine[]>([])
+  const setWefaxState = live.wefaxState.set
+  const setWefaxLines = live.wefaxLines.set
   const [wefaxReplayState, setWefaxReplayState] = useState('Idle')
   const [wefaxInverted, setWefaxInverted] = useState(false)
   const [wefaxSlant, setWefaxSlant] = useState(0)
   const [storageSnapshot, setStorageSnapshot] = useState<StorageSnapshot | null>(null)
   const [storageActionState, setStorageActionState] = useState('Idle')
   const [storageHistory, setStorageHistory] = useState<string[]>([])
-  const [hardwareSources, setHardwareSources] = useState<HardwareSource[]>([])
-  const [hardwareDiagnostics, setHardwareDiagnostics] = useState<HardwareSourceDiagnostic[]>([])
+  const hardwareSources = useStore(live.hardwareSources)
+  const setHardwareSources = live.hardwareSources.set
+  const hardwareDiagnostics = useStore(live.hardwareDiagnostics)
+  const setHardwareDiagnostics = live.hardwareDiagnostics.set
   const [hardwareActionState, setHardwareActionState] = useState('Idle')
-  const [dump1090Status, setDump1090Status] = useState<Dump1090ConnectionSnapshot | null>(null)
-  const [dump1090Diagnostics, setDump1090Diagnostics] = useState<ImportDiagnostic[]>([])
+  const dump1090Status = useStore(live.dump1090Status)
+  const setDump1090Status = live.dump1090Status.set
+  const dump1090Diagnostics = useStore(live.dump1090Diagnostics)
+  const setDump1090Diagnostics = live.dump1090Diagnostics.set
   const [dump1090Form, setDump1090Form] = useState<Dump1090FormState>({ host: '', port: 8080, jsonPath: '/data/aircraft.json', pollIntervalSeconds: 5 })
   const [dump1090ActionState, setDump1090ActionState] = useState('Idle')
-  const [feeders, setFeeders] = useState<FeederStatus[]>([])
-  const [feederDiagnostics, setFeederDiagnostics] = useState<FeederDiagnostic[]>([])
+  const feeders = useStore(live.feeders)
+  const setFeeders = live.feeders.set
+  const feederDiagnostics = useStore(live.feederDiagnostics)
+  const setFeederDiagnostics = live.feederDiagnostics.set
   const [feederActionState, setFeederActionState] = useState('Idle')
-  const [decoderSettings, setDecoderSettings] = useState<DecoderSettings | null>(null)
+  const decoderSettings = useStore(live.decoderSettings)
+  const setDecoderSettings = live.decoderSettings.set
   const [settingsActionState, setSettingsActionState] = useState('Idle')
   const [isInitialLoad, setIsInitialLoad] = useState(true)
   const [activityLog, setActivityLog] = useState<string[]>([])
@@ -111,51 +113,13 @@ function App() {
   })
   const selectedMessage = messages.find((message) => message.id === selectedMessageId) ?? filteredMessages[0]
 
-  const mapTracks = useMemo(() => {
-    const cutoff = nowTick - 60 * 60 * 1000
-    const minAltitude = minAltitudeFilter === '' ? undefined : Number(minAltitudeFilter)
-    const maxAltitude = maxAltitudeFilter === '' ? undefined : Number(maxAltitudeFilter)
 
-    return aircraftTracks.filter((track) => {
-      if (showLastHourOnly && new Date(track.updatedAtUtc).getTime() < cutoff) {
-        return false
-      }
-
-      if (!classFilter.includes(classifyAircraft(track))) {
-        return false
-      }
-
-      if (positionOnlyFilter && (track.latitude == null || track.longitude == null)) {
-        return false
-      }
-
-      if (minAltitude !== undefined && (track.altitudeFeet === undefined || track.altitudeFeet < minAltitude)) {
-        return false
-      }
-
-      if (maxAltitude !== undefined && (track.altitudeFeet === undefined || track.altitudeFeet > maxAltitude)) {
-        return false
-      }
-
-      return true
-    })
-  }, [aircraftTracks, showLastHourOnly, nowTick, classFilter, positionOnlyFilter, minAltitudeFilter, maxAltitudeFilter])
-
-  useEffect(() => {
-    const interval = window.setInterval(() => setNowTick(Date.now()), 30000)
-    return () => window.clearInterval(interval)
-  }, [])
 
   function logActivity(message: string) {
     const timestamp = new Date().toLocaleTimeString()
     setActivityLog((current) => [`${timestamp} — ${message}`, ...current].slice(0, 8))
   }
 
-  function toggleClassFilter(aircraftClass: AircraftClass) {
-    setClassFilter((current) =>
-      current.includes(aircraftClass) ? current.filter((item) => item !== aircraftClass) : [...current, aircraftClass],
-    )
-  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -190,29 +154,29 @@ function App() {
 
         setHealth({ status: 'online', data: healthData })
         setOperatorDiagnostics(operatorData)
-        setCatalog({
+        live.catalog.set({
           sources: sourcesData ?? [],
           decoders: decodersData ?? [],
           imports: importsData ?? [],
         })
-        setImportDiagnostics(diagnosticsData ?? [])
-        setMessages(messagesData === null ? [] : sortMessages(messagesData))
-        setStreamMetrics(streamMetricsData)
-        setAircraftTracks(aircraftData === null ? [] : sortAircraftTracks(aircraftData))
-        setRemoteIdObservations(remoteIdObservationsData === null ? [] : sortRemoteIdObservations(remoteIdObservationsData))
-        setExternalProcesses(externalData === null ? [] : sortExternalProcesses(externalData))
-        setExternalDiagnostics(externalDiagnosticsData === null ? [] : sortExternalDiagnostics(externalDiagnosticsData))
-        setWefaxState(wefaxData)
+        live.importDiagnostics.set(diagnosticsData ?? [])
+        live.messages.set(messagesData === null ? [] : sortMessages(messagesData))
+        live.streamMetrics.set(streamMetricsData)
+        live.aircraftTracks.set(aircraftData === null ? [] : sortAircraftTracks(aircraftData))
+        live.remoteIdObservations.set(remoteIdObservationsData === null ? [] : sortRemoteIdObservations(remoteIdObservationsData))
+        live.externalProcesses.set(externalData === null ? [] : sortExternalProcesses(externalData))
+        live.externalDiagnostics.set(externalDiagnosticsData === null ? [] : sortExternalDiagnostics(externalDiagnosticsData))
+        live.wefaxState.set(wefaxData)
         setStorageSnapshot(storageData)
-        setHardwareSources(hardwareSourcesData === null ? [] : sortHardwareSources(hardwareSourcesData))
-        setHardwareDiagnostics(hardwareDiagnosticsData === null ? [] : sortHardwareDiagnostics(hardwareDiagnosticsData))
-        setDump1090Status(dump1090StatusData)
-        setDump1090Diagnostics(dump1090DiagnosticsData === null ? [] : sortDiagnostics(dump1090DiagnosticsData))
-        setSondeTracks(sondesData === null ? [] : sortSondeTracks(sondesData))
+        live.hardwareSources.set(hardwareSourcesData === null ? [] : sortHardwareSources(hardwareSourcesData))
+        live.hardwareDiagnostics.set(hardwareDiagnosticsData === null ? [] : sortHardwareDiagnostics(hardwareDiagnosticsData))
+        live.dump1090Status.set(dump1090StatusData)
+        live.dump1090Diagnostics.set(dump1090DiagnosticsData === null ? [] : sortDiagnostics(dump1090DiagnosticsData))
+        live.sondeTracks.set(sondesData === null ? [] : sortSondeTracks(sondesData))
         setNavaids(navaidsData ?? [])
-        setFeeders(feedersData ?? [])
-        setFeederDiagnostics(feederDiagnosticsData === null ? [] : sortFeederDiagnostics(feederDiagnosticsData))
-        setDecoderSettings(settingsData)
+        live.feeders.set(feedersData ?? [])
+        live.feederDiagnostics.set(feederDiagnosticsData === null ? [] : sortFeederDiagnostics(feederDiagnosticsData))
+        live.decoderSettings.set(settingsData)
       } catch (error) {
         if (!controller.signal.aborted) {
           setHealth({
@@ -230,224 +194,16 @@ function App() {
     void loadStartupState()
 
     return () => controller.abort()
-  }, [])
+  }, [live])
 
-  useEffect(() => {
-    let disposed = false
-    const connection = new HubConnectionBuilder()
-      .withUrl('/hubs/aerohub')
-      .withAutomaticReconnect()
-      .build()
-
-    connection.on('message.snapshot', (snapshot: NormalizedAviationMessage[]) => {
-      setMessages(sortMessages(snapshot))
-    })
-
-    connection.on('message.received', (message: NormalizedAviationMessage) => {
-      setMessages((current) => sortMessages([message, ...current.filter((item) => item.id !== message.id)]).slice(0, 25))
-    })
-
-    connection.on('import.diagnostic.snapshot', (snapshot: ImportDiagnostic[]) => {
-      setImportDiagnostics(sortDiagnostics(snapshot))
-    })
-
-    connection.on('import.diagnostic', (diagnostic: ImportDiagnostic) => {
-      setImportDiagnostics((current) => sortDiagnostics([diagnostic, ...current.filter((item) => item.id !== diagnostic.id)]).slice(0, 25))
-    })
-
-    connection.on('import.updated', (updated: ImportState) => {
-      setCatalog((current) => ({
-        ...current,
-        imports: [...current.imports.filter((item) => item.id !== updated.id), updated].sort((left, right) => left.id.localeCompare(right.id)),
-      }))
-    })
-
-    connection.on('spectrum.frame', (frame: SpectrumFrame) => {
-      rfStream.pushFrame(frame)
-    })
-
-    connection.on('waterfall.rows', (rows: WaterfallRows) => {
-      rfStream.pushRows(rows.rows)
-    })
-
-    connection.on('stream.metrics', (metrics: StreamMetrics) => {
-      setStreamMetrics(metrics)
-    })
-
-    connection.on('aircraft.snapshot', (snapshot: AircraftTrack[]) => {
-      setAircraftTracks(sortAircraftTracks(snapshot))
-    })
-
-    // The backend coalesces track updates and sends the latest per aircraft a few times a
-    // second, so a busy sky costs one state update per batch rather than one per aircraft.
-    connection.on('aircraft.batch', (batch: AircraftTrack[]) => {
-      setAircraftTracks((current) => mergeAircraftTracks(current, batch))
-    })
-
-    connection.on('remote-id.observation.snapshot', (snapshot: RemoteIdObservation[]) => {
-      setRemoteIdObservations(sortRemoteIdObservations(snapshot))
-    })
-
-    connection.on('remote-id.observation', (observation: RemoteIdObservation) => {
-      setRemoteIdObservations((current) => sortRemoteIdObservations([observation, ...current.filter((item) => item.id !== observation.id)]).slice(0, 100))
-    })
-
-    connection.on('sonde.snapshot', (snapshot: SondeTrack[]) => {
-      setSondeTracks(sortSondeTracks(snapshot))
-    })
-
-    connection.on('sonde.updated', (track: SondeTrack) => {
-      setSondeTracks((current) => sortSondeTracks([track, ...current.filter((item) => item.serial !== track.serial)]))
-    })
-
-    connection.on('external.snapshot', (snapshot: ExternalDecoderProcess[]) => {
-      setExternalProcesses(sortExternalProcesses(snapshot))
-    })
-
-    connection.on('external.diagnostic.snapshot', (snapshot: ExternalDecoderDiagnostic[]) => {
-      setExternalDiagnostics(sortExternalDiagnostics(snapshot))
-    })
-
-    connection.on('external.updated', (updated: ExternalDecoderProcess) => {
-      setExternalProcesses((current) => sortExternalProcesses([...current.filter((item) => item.id !== updated.id), updated]))
-    })
-
-    connection.on('external.diagnostic', (diagnostic: ExternalDecoderDiagnostic) => {
-      setExternalDiagnostics((current) => sortExternalDiagnostics([diagnostic, ...current.filter((item) => item.id !== diagnostic.id)]).slice(0, 25))
-    })
-
-    connection.on('wefax.state', (state: WefaxDecoderState) => {
-      setWefaxState(state)
+  useEffect(() => connectHub(live, {
+    onStateChange: setHubState,
+    onActivity: logActivity,
+    onWefaxState: (state) => {
       setWefaxInverted(state.isInverted)
       setWefaxSlant(state.slantCorrection)
-    })
-
-    connection.on('wefax.lines', (batch: WefaxLineBatch) => {
-      setWefaxState(batch.state)
-      setWefaxLines((current) => [...current, ...batch.lines].slice(-140))
-    })
-
-    connection.on('hardware.snapshot', (snapshot: HardwareSource[]) => {
-      setHardwareSources(sortHardwareSources(snapshot))
-    })
-
-    connection.on('hardware.updated', (updated: HardwareSource) => {
-      setHardwareSources((current) => sortHardwareSources([...current.filter((item) => item.id !== updated.id), updated]))
-    })
-
-    connection.on('hardware.diagnostic.snapshot', (snapshot: HardwareSourceDiagnostic[]) => {
-      setHardwareDiagnostics(sortHardwareDiagnostics(snapshot))
-    })
-
-    connection.on('hardware.diagnostic', (diagnostic: HardwareSourceDiagnostic) => {
-      setHardwareDiagnostics((current) => sortHardwareDiagnostics([diagnostic, ...current.filter((item) => item.id !== diagnostic.id)]).slice(0, 25))
-    })
-
-    connection.on('dump1090.snapshot', (snapshot: Dump1090ConnectionSnapshot) => {
-      setDump1090Status(snapshot)
-    })
-
-    connection.on('dump1090.updated', (snapshot: Dump1090ConnectionSnapshot) => {
-      setDump1090Status(snapshot)
-    })
-
-    connection.on('dump1090.diagnostic.snapshot', (snapshot: ImportDiagnostic[]) => {
-      setDump1090Diagnostics(sortDiagnostics(snapshot))
-    })
-
-    connection.on('dump1090.diagnostic', (diagnostic: ImportDiagnostic) => {
-      setDump1090Diagnostics((current) => sortDiagnostics([diagnostic, ...current.filter((item) => item.id !== diagnostic.id)]).slice(0, 25))
-    })
-
-    connection.on('feeder.snapshot', (snapshot: FeederStatus[]) => {
-      setFeeders(snapshot)
-    })
-
-    connection.on('feeder.updated', (updated: FeederStatus) => {
-      setFeeders((current) => [...current.filter((item) => item.id !== updated.id), updated].sort((a, b) => a.id.localeCompare(b.id)))
-    })
-
-    connection.on('feeder.diagnostic.snapshot', (snapshot: FeederDiagnostic[]) => {
-      setFeederDiagnostics(sortFeederDiagnostics(snapshot))
-    })
-
-    connection.on('feeder.diagnostic', (diagnostic: FeederDiagnostic) => {
-      setFeederDiagnostics((current) => sortFeederDiagnostics([diagnostic, ...current.filter((item) => item.id !== diagnostic.id)]).slice(0, 25))
-    })
-
-    connection.on('settings.snapshot', (snapshot: DecoderSettings) => {
-      setDecoderSettings(snapshot)
-    })
-
-    connection.on('settings.updated', (updated: DecoderSettings) => {
-      setDecoderSettings(updated)
-    })
-
-    connection.onreconnecting(() => {
-      if (!disposed) {
-        setHubState(HubConnectionState.Reconnecting)
-        logActivity('Live updates disconnected, reconnecting\u2026')
-      }
-    })
-    connection.onreconnected(() => {
-      if (!disposed) {
-        setHubState(HubConnectionState.Connected)
-        logActivity('Live updates reconnected')
-      }
-      void requestSnapshots()
-    })
-    connection.onclose(() => {
-      if (!disposed) {
-        setHubState(HubConnectionState.Disconnected)
-      }
-    })
-
-    async function requestSnapshots() {
-      await connection.invoke('GetRecentMessages', 50)
-      await connection.invoke('GetRecentImportDiagnostics', 50)
-      await connection.invoke('GetStreamMetrics')
-      await connection.invoke('GetAircraftTracks')
-      await connection.invoke('GetRemoteIdObservations', 100)
-      await connection.invoke('GetSondeTracks')
-      await connection.invoke('GetExternalDecoderProcesses')
-      await connection.invoke('GetExternalDecoderDiagnostics', 50)
-      await connection.invoke('GetWefaxState')
-      await connection.invoke('GetHardwareSources')
-      await connection.invoke('GetHardwareSourceDiagnostics', 50)
-      await connection.invoke('GetDump1090Status')
-      await connection.invoke('GetDump1090Diagnostics', 50)
-      await connection.invoke('GetFeeders')
-      await connection.invoke('GetFeederDiagnostics', 50)
-      await connection.invoke('GetSettings')
-    }
-
-    async function start() {
-      try {
-        await connection.start()
-        if (disposed) {
-          await connection.stop()
-          return
-        }
-
-        setHubState(connection.state)
-        await requestSnapshots()
-      } catch {
-        if (!disposed) {
-          setHubState(HubConnectionState.Disconnected)
-        }
-      }
-    }
-
-    const startHandle = setTimeout(() => {
-      void start()
-    }, 0)
-
-    return () => {
-      disposed = true
-      clearTimeout(startHandle)
-      void connection.stop()
-    }
-  }, [rfStream])
+    },
+  }), [live])
 
   async function replayAcarsFixture() {
     setReplayState('Publishing fixture')
@@ -1063,374 +819,303 @@ function App() {
   }
 
   return (
-    <main className="shell">
-      <aside className="sidebar" aria-label="AeroHub sections">
-        <div className="brand">
-          <span className="brand-mark">AH</span>
-          <div>
-            <strong>AeroHub</strong>
-            <span>Aviation SDR console</span>
-          </div>
-        </div>
-
-        <nav>
-          <a href="#live-rf">Live RF</a>
-          <a href="#messages">Messages</a>
-          <a href="#map">Map</a>
-          <a href="#aircraft">Aircraft</a>
-          <a href="#decoders">Decoders</a>
-          <a href="#imports">Imports</a>
-          <a href="#wefax">WEFAX</a>
-          <a href="#settings">Settings</a>
-        </nav>
-
-        <ActivityLog entries={activityLog} />
-      </aside>
-
-      <section className="workspace">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">Sprint 11 hardware sources</p>
-            <h1>Live input adapters, ownership, and source health</h1>
-          </div>
-          <div className="topbar-status">
-            <BackendStatus health={health} />
-            <HubStatusBadge state={hubState} />
-          </div>
-        </header>
-
-        <article className="panel map-panel" id="map" aria-label="Live aircraft map">
-          <div className="panel-heading">
-            <h2>Map</h2>
-            <span>
-              {mapTracks.filter((track) => track.latitude != null && track.longitude != null).length} positioned / {mapTracks.length} tracks
-            </span>
-          </div>
-          <div className="map-toggles">
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={showFlightTrack} onChange={(event) => setShowFlightTrack(event.target.checked)} />
-              Show flight track for selected aircraft
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={showRangeRings} onChange={(event) => setShowRangeRings(event.target.checked)} />
-              Show range rings (50 mi intervals)
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={showNavaids} onChange={(event) => setShowNavaids(event.target.checked)} />
-              Show radio navaids ({navaids.length})
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={showClustering} onChange={(event) => setShowClustering(event.target.checked)} />
-              Cluster markers when zoomed out
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={showLastHourOnly} onChange={(event) => setShowLastHourOnly(event.target.checked)} />
-              Only show last hour of traffic
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={followSelectedAircraft} onChange={(event) => setFollowSelectedAircraft(event.target.checked)} />
-              Follow selected aircraft
-            </label>
-            <label className="flight-track-toggle">
-              <input type="checkbox" checked={positionOnlyFilter} onChange={(event) => setPositionOnlyFilter(event.target.checked)} />
-              Position only
-            </label>
-          </div>
-          <div className="map-filters">
-            <div className="map-class-filters" aria-label="Filter by aircraft class">
-              {ALL_AIRCRAFT_CLASSES.map((aircraftClass) => (
-                <label key={aircraftClass} className="map-class-filter-toggle">
-                  <input
-                    type="checkbox"
-                    checked={classFilter.includes(aircraftClass)}
-                    onChange={() => toggleClassFilter(aircraftClass)}
-                  />
-                  <span className="aircraft-class-dot" style={{ backgroundColor: AIRCRAFT_CLASS_COLORS[aircraftClass] }} />
-                  {aircraftClass}
-                </label>
-              ))}
+    <LiveStoresContext.Provider value={live}>
+      <main className="shell">
+        <aside className="sidebar" aria-label="AeroHub sections">
+          <div className="brand">
+            <span className="brand-mark">AH</span>
+            <div>
+              <strong>AeroHub</strong>
+              <span>Aviation SDR console</span>
             </div>
-            <label className="map-altitude-filter">
-              Alt min (ft)
-              <input type="number" value={minAltitudeFilter} onChange={(event) => setMinAltitudeFilter(event.target.value)} placeholder="0" />
-            </label>
-            <label className="map-altitude-filter">
-              Alt max (ft)
-              <input type="number" value={maxAltitudeFilter} onChange={(event) => setMaxAltitudeFilter(event.target.value)} placeholder="45000" />
-            </label>
-            <button className="action compact-action" type="button" onClick={() => exportTracksAsCsv(mapTracks)}>
-              Export (CSV)
-            </button>
-            <button className="action compact-action" type="button" onClick={() => exportTracksAsGeoJson(mapTracks)}>
-              Export (GeoJSON)
-            </button>
           </div>
-          <div className="map-panel-body">
-            <AircraftMap
-              tracks={mapTracks}
-              sondes={sondeTracks}
-              navaids={navaids}
-              selectedAircraftId={selectedAircraftId}
-              onSelectAircraft={setSelectedAircraftId}
-              showFlightTrack={showFlightTrack}
-              showRangeRings={showRangeRings}
-              showNavaids={showNavaids}
-              showClustering={showClustering}
-              followSelectedAircraft={followSelectedAircraft}
-            />
-            <AircraftListPanel tracks={mapTracks} selectedAircraftId={selectedAircraftId} onSelectAircraft={setSelectedAircraftId} />
-          </div>
-        </article>
 
-        <section className="grid" aria-label="AeroHub overview">
-          <article className="panel spectrum" id="live-rf">
-            <div className="panel-heading">
-              <h2>Live RF</h2>
-              <span>{streamMetrics?.state ?? 'Offline'}</span>
+          <nav>
+            <a href="#live-rf">Live RF</a>
+            <a href="#messages">Messages</a>
+            <a href="#map">Map</a>
+            <a href="#aircraft">Aircraft</a>
+            <a href="#decoders">Decoders</a>
+            <a href="#imports">Imports</a>
+            <a href="#wefax">WEFAX</a>
+            <a href="#settings">Settings</a>
+          </nav>
+
+          <ActivityLog entries={activityLog} />
+        </aside>
+
+        <section className="workspace">
+          <header className="topbar">
+            <div>
+              <p className="eyebrow">Sprint 11 hardware sources</p>
+              <h1>Live input adapters, ownership, and source health</h1>
             </div>
-            <div className="stream-actions" aria-label="Synthetic RF replay controls">
-              {[1, 5, 20].map((speedMultiplier) => (
-                <button key={speedMultiplier} className="action compact-action" type="button" onClick={() => replaySyntheticStream(speedMultiplier)}>
-                  Replay {speedMultiplier}x
+            <div className="topbar-status">
+              <BackendStatus health={health} />
+              <HubStatusBadge state={hubState} />
+            </div>
+          </header>
+
+          <MapPanel navaids={navaids} />
+
+          <section className="grid" aria-label="AeroHub overview">
+            <article className="panel spectrum" id="live-rf">
+              <div className="panel-heading">
+                <h2>Live RF</h2>
+                <span><StoreValue store={live.streamMetrics}>{(metrics) => metrics?.state ?? 'Offline'}</StoreValue></span>
+              </div>
+              <div className="stream-actions" aria-label="Synthetic RF replay controls">
+                {[1, 5, 20].map((speedMultiplier) => (
+                  <button key={speedMultiplier} className="action compact-action" type="button" onClick={() => replaySyntheticStream(speedMultiplier)}>
+                    Replay {speedMultiplier}x
+                  </button>
+                ))}
+              </div>
+              <p className="panel-copy status-line">{streamState}</p>
+              <SpectrumCanvas stream={live.rf} />
+              <WaterfallCanvas stream={live.rf} />
+              <HardwareSourcePanel
+                sources={hardwareSources}
+                diagnostics={hardwareDiagnostics}
+                actionState={hardwareActionState}
+                onStart={startHardwareSource}
+                onStop={stopHardwareSource}
+                onSimulate={simulateHardwareSource}
+              />
+              <FeederPanel
+                feeders={feeders}
+                diagnostics={feederDiagnostics}
+                actionState={feederActionState}
+                onStart={startFeeder}
+                onStop={stopFeeder}
+                onTest={sendFeederTest}
+              />
+            </article>
+
+            <article className="panel" id="messages">
+              <div className="panel-heading">
+                <h2>Messages</h2>
+                <span>{filteredMessages.length} shown / {messages.length} recent</span>
+              </div>
+              <button className="action" type="button" onClick={replayAcarsFixture}>
+                Replay ACARS Fixture
+              </button>
+              <p className="panel-copy status-line">{replayState}</p>
+              <label className="filter">
+                <span>Filter</span>
+                <select value={messageFilter} onChange={(event) => setMessageFilter(event.target.value)}>
+                  <option value="all">All Messages</option>
+                  <option value="Confirmed">Confirmed</option>
+                  <option value="Candidate">Candidate</option>
+                  <option value="Observed">Observed</option>
+                  <option value="Unknown">Unknown</option>
+                  <option value="warnings">Warnings</option>
+                </select>
+              </label>
+              <MessageList messages={filteredMessages} selectedMessageId={selectedMessage?.id} onSelect={setSelectedMessageId} isLoading={isInitialLoad} />
+            </article>
+
+            <article className="panel" id="aircraft">
+              <div className="panel-heading">
+                <h2>Aircraft</h2>
+                <span><StoreValue store={live.aircraftTracks}>{(tracks) => tracks.length}</StoreValue> tracks</span>
+              </div>
+              <dl className="metrics">
+                <div>
+                  <dt>Sources</dt>
+                  <dd>{catalog.sources.length}</dd>
+                </div>
+                <div>
+                  <dt>Decoders</dt>
+                  <dd>{operatorDiagnostics?.activeDecoders ?? catalog.decoders.length}</dd>
+                </div>
+                <div>
+                  <dt>Imports</dt>
+                  <dd>{operatorDiagnostics?.activeImports ?? catalog.imports.length}</dd>
+                </div>
+                <div>
+                  <dt>Spectrum frames</dt>
+                  <dd><StoreValue store={live.streamMetrics}>{(metrics) => metrics?.spectrumFramesProduced ?? 0}</StoreValue></dd>
+                </div>
+                <div>
+                  <dt>Waterfall rows</dt>
+                  <dd><StoreValue store={live.streamMetrics}>{(metrics) => metrics?.waterfallRowsProduced ?? 0}</StoreValue></dd>
+                </div>
+                <div>
+                  <dt>Queue depth</dt>
+                  <dd><StoreValue store={live.streamMetrics}>{(metrics) => operatorDiagnostics?.streamQueueDepth ?? metrics?.queueDepth ?? 0}</StoreValue></dd>
+                </div>
+                <div>
+                  <dt>Warnings</dt>
+                  <dd>{operatorDiagnostics?.activeWarnings ?? importDiagnostics.length}</dd>
+                </div>
+                <div>
+                  <dt>Aircraft tracks</dt>
+                  <dd><StoreValue store={live.aircraftTracks}>{(tracks) => tracks.length}</StoreValue></dd>
+                </div>
+                <div>
+                  <dt>External processes</dt>
+                  <dd>{externalProcesses.length}</dd>
+                </div>
+                <div>
+                  <dt>Stored messages</dt>
+                  <dd>{storageSnapshot?.messageCount ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Stored tracks</dt>
+                  <dd>{storageSnapshot?.aircraftTrackCount ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Cached positions</dt>
+                  <dd>{storageSnapshot?.positionSampleCount ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Storage bytes</dt>
+                  <dd>{formatBytes(operatorDiagnostics?.storageBytesUsed ?? storageSnapshot?.bytesUsed ?? 0)}</dd>
+                </div>
+              </dl>
+              <div className="storage-actions" aria-label="Storage actions">
+                <button className="action compact-action" type="button" onClick={refreshStorageSnapshot}>
+                  Refresh Storage
                 </button>
-              ))}
-            </div>
-            <p className="panel-copy status-line">{streamState}</p>
-            <SpectrumCanvas stream={rfStream} />
-            <WaterfallCanvas stream={rfStream} />
-            <HardwareSourcePanel
-              sources={hardwareSources}
-              diagnostics={hardwareDiagnostics}
-              actionState={hardwareActionState}
-              onStart={startHardwareSource}
-              onStop={stopHardwareSource}
-              onSimulate={simulateHardwareSource}
-            />
-            <FeederPanel
-              feeders={feeders}
-              diagnostics={feederDiagnostics}
-              actionState={feederActionState}
-              onStart={startFeeder}
-              onStop={stopFeeder}
-              onTest={sendFeederTest}
-            />
-          </article>
+                <button className="action compact-action" type="button" onClick={exportStorageSnapshot}>
+                  Export Snapshot
+                </button>
+                <button className="action compact-action" type="button" onClick={applyStorageRetention}>
+                  Apply Retention
+                </button>
+              </div>
+              <p className="panel-copy status-line">{storageActionState}</p>
+              {operatorDiagnostics ? (
+                <div className="panel-copy" aria-label="Operator health summary">
+                  <strong>{operatorDiagnostics.systemHealth}</strong>
+                  <span> / {operatorDiagnostics.environment} / {operatorDiagnostics.version}</span>
+                  {operatorDiagnostics.recentWarnings.length > 0 ? (
+                    <ul className="status-list">
+                      {operatorDiagnostics.recentWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+              <StorageHistory entries={storageHistory} />
+              <Dump1090Panel
+                status={dump1090Status}
+                diagnostics={dump1090Diagnostics}
+                form={dump1090Form}
+                actionState={dump1090ActionState}
+                onFormChange={setDump1090Form}
+                onConnect={connectDump1090}
+                onDisconnect={disconnectDump1090}
+              />
+              <p className="panel-copy status-line">
+                See the full-screen <a href="#map">Map</a> section for live aircraft positions.
+              </p>
+              <StoreValue store={live.aircraftTracks}>{(tracks) => <AircraftTrackTable tracks={tracks} isLoading={isInitialLoad} />}</StoreValue>
+            </article>
 
-          <article className="panel" id="messages">
-            <div className="panel-heading">
-              <h2>Messages</h2>
-              <span>{filteredMessages.length} shown / {messages.length} recent</span>
-            </div>
-            <button className="action" type="button" onClick={replayAcarsFixture}>
-              Replay ACARS Fixture
-            </button>
-            <p className="panel-copy status-line">{replayState}</p>
-            <label className="filter">
-              <span>Filter</span>
-              <select value={messageFilter} onChange={(event) => setMessageFilter(event.target.value)}>
-                <option value="all">All Messages</option>
-                <option value="Confirmed">Confirmed</option>
-                <option value="Candidate">Candidate</option>
-                <option value="Observed">Observed</option>
-                <option value="Unknown">Unknown</option>
-                <option value="warnings">Warnings</option>
-              </select>
-            </label>
-            <MessageList messages={filteredMessages} selectedMessageId={selectedMessage?.id} onSelect={setSelectedMessageId} isLoading={isInitialLoad} />
-          </article>
+            <article className="panel" id="decoders">
+              <div className="panel-heading">
+                <h2>Message Detail</h2>
+                <span>{selectedMessage?.acars?.label ?? selectedMessage?.kind ?? 'No message selected'}</span>
+              </div>
+              <MessageDetail message={selectedMessage} />
+            </article>
 
-          <article className="panel" id="aircraft">
-            <div className="panel-heading">
-              <h2>Aircraft</h2>
-              <span>{aircraftTracks.length} tracks</span>
-            </div>
-            <dl className="metrics">
-              <div>
-                <dt>Sources</dt>
-                <dd>{catalog.sources.length}</dd>
+            <article className="panel" id="imports">
+              <div className="panel-heading">
+                <h2>Imports</h2>
+                <span>{importDiagnostics.length} diagnostics</span>
               </div>
-              <div>
-                <dt>Decoders</dt>
-                <dd>{operatorDiagnostics?.activeDecoders ?? catalog.decoders.length}</dd>
-              </div>
-              <div>
-                <dt>Imports</dt>
-                <dd>{operatorDiagnostics?.activeImports ?? catalog.imports.length}</dd>
-              </div>
-              <div>
-                <dt>Spectrum frames</dt>
-                <dd>{streamMetrics?.spectrumFramesProduced ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Waterfall rows</dt>
-                <dd>{streamMetrics?.waterfallRowsProduced ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Queue depth</dt>
-                <dd>{operatorDiagnostics?.streamQueueDepth ?? streamMetrics?.queueDepth ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Warnings</dt>
-                <dd>{operatorDiagnostics?.activeWarnings ?? importDiagnostics.length}</dd>
-              </div>
-              <div>
-                <dt>Aircraft tracks</dt>
-                <dd>{aircraftTracks.length}</dd>
-              </div>
-              <div>
-                <dt>External processes</dt>
-                <dd>{externalProcesses.length}</dd>
-              </div>
-              <div>
-                <dt>Stored messages</dt>
-                <dd>{storageSnapshot?.messageCount ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Stored tracks</dt>
-                <dd>{storageSnapshot?.aircraftTrackCount ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Cached positions</dt>
-                <dd>{storageSnapshot?.positionSampleCount ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Storage bytes</dt>
-                <dd>{formatBytes(operatorDiagnostics?.storageBytesUsed ?? storageSnapshot?.bytesUsed ?? 0)}</dd>
-              </div>
-            </dl>
-            <div className="storage-actions" aria-label="Storage actions">
-              <button className="action compact-action" type="button" onClick={refreshStorageSnapshot}>
-                Refresh Storage
+              <p className="panel-copy">
+                Native decoder output and imported app output will share the same normalized message and aircraft-track pipeline.
+              </p>
+              <button className="action secondary" type="button" onClick={startNdjsonImport}>
+                Start NDJSON Import
               </button>
-              <button className="action compact-action" type="button" onClick={exportStorageSnapshot}>
-                Export Snapshot
+              <p className="panel-copy status-line">{importState}</p>
+              <button className="action secondary" type="button" onClick={startAdsbImport}>
+                Start ADS-B Import
               </button>
-              <button className="action compact-action" type="button" onClick={applyStorageRetention}>
-                Apply Retention
+              <p className="panel-copy status-line">{adsbImportState}</p>
+              <button className="action secondary" type="button" onClick={startSatcomImport}>
+                Start SATCOM Import
               </button>
-            </div>
-            <p className="panel-copy status-line">{storageActionState}</p>
-            {operatorDiagnostics ? (
-              <div className="panel-copy" aria-label="Operator health summary">
-                <strong>{operatorDiagnostics.systemHealth}</strong>
-                <span> / {operatorDiagnostics.environment} / {operatorDiagnostics.version}</span>
-                {operatorDiagnostics.recentWarnings.length > 0 ? (
-                  <ul className="status-list">
-                    {operatorDiagnostics.recentWarnings.map((warning) => <li key={warning}>{warning}</li>)}
-                  </ul>
-                ) : null}
+              <p className="panel-copy status-line">{satcomImportState}</p>
+              <button className="action secondary" type="button" onClick={startRadiosondeImport}>
+                Start RadioSonde Import
+              </button>
+              <p className="panel-copy status-line">{radiosondeImportState}</p>
+              <div className="split-actions">
+                <button className="action secondary" type="button" onClick={() => startExternalImport('sample-dumphfdl-json', 'dumphfdl')}>
+                  Import dumphfdl
+                </button>
+                <button className="action secondary" type="button" onClick={() => startExternalImport('sample-dumpvdl2-json', 'dumpvdl2')}>
+                  Import dumpvdl2
+                </button>
               </div>
-            ) : null}
-            <StorageHistory entries={storageHistory} />
-            <Dump1090Panel
-              status={dump1090Status}
-              diagnostics={dump1090Diagnostics}
-              form={dump1090Form}
-              actionState={dump1090ActionState}
-              onFormChange={setDump1090Form}
-              onConnect={connectDump1090}
-              onDisconnect={disconnectDump1090}
-            />
-            <p className="panel-copy status-line">
-              See the full-screen <a href="#map">Map</a> section for live aircraft positions.
-            </p>
-            <AircraftTrackTable tracks={aircraftTracks} isLoading={isInitialLoad} />
-          </article>
+              <p className="panel-copy status-line">{externalImportState}</p>
+              <ul className="status-list">
+                {catalog.imports.map((importSource) => (
+                  <li key={importSource.id}>
+                    <strong>{importSource.name}</strong>
+                    <span>{importSource.sourceFormat} / {importSource.state}</span>
+                    <span>{importSource.acceptedRecords} accepted / {importSource.rejectedRecords} quarantined</span>
+                    {importSource.lastError ? <span>{importSource.lastError}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              <ImportDiagnostics diagnostics={importDiagnostics} />
+              <ExternalDecoderPanel processes={externalProcesses} diagnostics={externalDiagnostics} stateText={externalProcessState} onSimulate={simulateExternalProcess} />
+            </article>
 
-          <article className="panel" id="decoders">
-            <div className="panel-heading">
-              <h2>Message Detail</h2>
-              <span>{selectedMessage?.acars?.label ?? selectedMessage?.kind ?? 'No message selected'}</span>
-            </div>
-            <MessageDetail message={selectedMessage} />
-          </article>
+            <StoreValue store={live.sondeTracks}>
+              {(sondes) => <RadioSondePanel sondes={sondes} actionState={radiosondeImportState} onStartImport={startRadiosondeImport} />}
+            </StoreValue>
 
-          <article className="panel" id="imports">
-            <div className="panel-heading">
-              <h2>Imports</h2>
-              <span>{importDiagnostics.length} diagnostics</span>
-            </div>
-            <p className="panel-copy">
-              Native decoder output and imported app output will share the same normalized message and aircraft-track pipeline.
-            </p>
-            <button className="action secondary" type="button" onClick={startNdjsonImport}>
-              Start NDJSON Import
-            </button>
-            <p className="panel-copy status-line">{importState}</p>
-            <button className="action secondary" type="button" onClick={startAdsbImport}>
-              Start ADS-B Import
-            </button>
-            <p className="panel-copy status-line">{adsbImportState}</p>
-            <button className="action secondary" type="button" onClick={startSatcomImport}>
-              Start SATCOM Import
-            </button>
-            <p className="panel-copy status-line">{satcomImportState}</p>
-            <button className="action secondary" type="button" onClick={startRadiosondeImport}>
-              Start RadioSonde Import
-            </button>
-            <p className="panel-copy status-line">{radiosondeImportState}</p>
-            <div className="split-actions">
-              <button className="action secondary" type="button" onClick={() => startExternalImport('sample-dumphfdl-json', 'dumphfdl')}>
-                Import dumphfdl
-              </button>
-              <button className="action secondary" type="button" onClick={() => startExternalImport('sample-dumpvdl2-json', 'dumpvdl2')}>
-                Import dumpvdl2
-              </button>
-            </div>
-            <p className="panel-copy status-line">{externalImportState}</p>
-            <ul className="status-list">
-              {catalog.imports.map((importSource) => (
-                <li key={importSource.id}>
-                  <strong>{importSource.name}</strong>
-                  <span>{importSource.sourceFormat} / {importSource.state}</span>
-                  <span>{importSource.acceptedRecords} accepted / {importSource.rejectedRecords} quarantined</span>
-                  {importSource.lastError ? <span>{importSource.lastError}</span> : null}
-                </li>
-              ))}
-            </ul>
-            <ImportDiagnostics diagnostics={importDiagnostics} />
-            <ExternalDecoderPanel processes={externalProcesses} diagnostics={externalDiagnostics} stateText={externalProcessState} onSimulate={simulateExternalProcess} />
-          </article>
+            <StoreValue store={live.aircraftTracks}>
+              {(tracks) => (
+                <StoreValue store={live.remoteIdObservations}>
+                  {(observations) => <CommercialDronePanel tracks={tracks} observations={observations} actionState={remoteIdImportState} onStartImport={startRemoteIdImport} />}
+                </StoreValue>
+              )}
+            </StoreValue>
 
-          <RadioSondePanel sondes={sondeTracks} actionState={radiosondeImportState} onStartImport={startRadiosondeImport} />
+            <article className="panel wefax-panel" id="wefax">
+              <div className="panel-heading">
+                <h2>WEFAX</h2>
+                <span><StoreValue store={live.wefaxState}>{(state) => state?.syncState ?? 'Searching'}</StoreValue></span>
+              </div>
+              <div className="stream-actions" aria-label="WEFAX replay controls">
+                <button className="action compact-action" type="button" onClick={() => replayWefax(false)}>
+                  Replay WEFAX
+                </button>
+                <button className="action compact-action" type="button" onClick={() => replayWefax(true)}>
+                  Replay Partial
+                </button>
+              </div>
+              <p className="panel-copy status-line">{wefaxReplayState}</p>
+              <div className="wefax-controls">
+                <label>
+                  <input type="checkbox" checked={wefaxInverted} onChange={(event) => updateWefaxControls(event.target.checked, wefaxSlant)} />
+                  Invert
+                </label>
+                <label>
+                  Slant
+                  <input type="range" min="-3" max="3" step="0.5" value={wefaxSlant} onChange={(event) => updateWefaxControls(wefaxInverted, Number(event.target.value))} />
+                </label>
+                <button className="action compact-action" type="button" onClick={() => updateWefaxControls(false, 0)}>
+                  Resync
+                </button>
+              </div>
+              <StoreValue store={live.wefaxLines}>{(lines) => <WefaxCanvas lines={lines} />}</StoreValue>
+              <StoreValue store={live.wefaxState}>{(state) => <WefaxStatus state={state} />}</StoreValue>
+            </article>
 
-          <CommercialDronePanel tracks={aircraftTracks} observations={remoteIdObservations} actionState={remoteIdImportState} onStartImport={startRemoteIdImport} />
-
-          <article className="panel wefax-panel" id="wefax">
-            <div className="panel-heading">
-              <h2>WEFAX</h2>
-              <span>{wefaxState?.syncState ?? 'Searching'}</span>
-            </div>
-            <div className="stream-actions" aria-label="WEFAX replay controls">
-              <button className="action compact-action" type="button" onClick={() => replayWefax(false)}>
-                Replay WEFAX
-              </button>
-              <button className="action compact-action" type="button" onClick={() => replayWefax(true)}>
-                Replay Partial
-              </button>
-            </div>
-            <p className="panel-copy status-line">{wefaxReplayState}</p>
-            <div className="wefax-controls">
-              <label>
-                <input type="checkbox" checked={wefaxInverted} onChange={(event) => updateWefaxControls(event.target.checked, wefaxSlant)} />
-                Invert
-              </label>
-              <label>
-                Slant
-                <input type="range" min="-3" max="3" step="0.5" value={wefaxSlant} onChange={(event) => updateWefaxControls(wefaxInverted, Number(event.target.value))} />
-              </label>
-              <button className="action compact-action" type="button" onClick={() => updateWefaxControls(false, 0)}>
-                Resync
-              </button>
-            </div>
-            <WefaxCanvas lines={wefaxLines} />
-            <WefaxStatus state={wefaxState} />
-          </article>
-
-          <DecoderSettingsPanel settings={decoderSettings} actionState={settingsActionState} onSave={updateDecoderSettings} />
+            <DecoderSettingsPanel settings={decoderSettings} actionState={settingsActionState} onSave={updateDecoderSettings} />
+          </section>
         </section>
-      </section>
-    </main>
+      </main>
+    </LiveStoresContext.Provider>
   )
 }
 
