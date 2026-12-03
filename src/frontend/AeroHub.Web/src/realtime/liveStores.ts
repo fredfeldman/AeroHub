@@ -10,10 +10,13 @@ import type {
   HardwareSource,
   HardwareSourceDiagnostic,
   ImportDiagnostic,
+  Navaid,
   NormalizedAviationMessage,
+  OperatorDiagnostics,
   RemoteIdObservation,
   RuntimeCatalog,
   SondeTrack,
+  StorageSnapshot,
   StreamMetrics,
   WefaxDecoderState,
   WefaxImageLine,
@@ -41,7 +44,19 @@ export type LiveStores = {
   feederDiagnostics: Store<FeederDiagnostic[]>
   decoderSettings: Store<DecoderSettings | null>
   rf: RfStream
+  /** Operator-set WEFAX invert/slant, reseeded whenever the hub reports decoder state. */
+  wefaxControls: Store<WefaxControls>
+  /** Fetched over HTTP rather than pushed, but shared by several panels. */
+  operatorDiagnostics: Store<OperatorDiagnostics | null>
+  storageSnapshot: Store<StorageSnapshot | null>
+  navaids: Store<Navaid[]>
+  /** Status line per import button, shared by the Imports panel and the feature panels. */
+  importStatus: Store<Record<string, string>>
+  activity: Store<string[]>
+  isInitialLoad: Store<boolean>
 }
+
+export type WefaxControls = { isInverted: boolean; slantCorrection: number }
 
 export function createLiveStores(): LiveStores {
   return {
@@ -64,5 +79,20 @@ export function createLiveStores(): LiveStores {
     feederDiagnostics: createStore<FeederDiagnostic[]>([]),
     decoderSettings: createStore<DecoderSettings | null>(null),
     rf: createRfStream(),
+    wefaxControls: createStore<WefaxControls>({ isInverted: false, slantCorrection: 0 }),
+    operatorDiagnostics: createStore<OperatorDiagnostics | null>(null),
+    storageSnapshot: createStore<StorageSnapshot | null>(null),
+    navaids: createStore<Navaid[]>([]),
+    importStatus: createStore<Record<string, string>>({}),
+    activity: createStore<string[]>([]),
+    isInitialLoad: createStore(true),
   }
+}
+
+const ACTIVITY_HISTORY = 8
+
+/** Adds a timestamped line to the sidebar's recent-activity list. */
+export function logActivity(stores: Pick<LiveStores, 'activity'>, message: string) {
+  const timestamp = new Date().toLocaleTimeString()
+  stores.activity.set((current) => [`${timestamp} — ${message}`, ...current].slice(0, ACTIVITY_HISTORY))
 }

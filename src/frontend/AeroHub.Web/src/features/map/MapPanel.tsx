@@ -4,15 +4,17 @@ import { AircraftListPanel } from '../aircraft/AircraftListPanel.tsx'
 import { exportTracksAsCsv, exportTracksAsGeoJson } from '../aircraft/export.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
-import type { AircraftClass, Navaid } from '../../types.ts'
+import type { AircraftClass } from '../../types.ts'
 import { AircraftMap } from './AircraftMap.tsx'
+import './map.css'
 
 /**
  * The live map section. It subscribes to the aircraft and sonde stores itself and owns its
  * filters and selection, so track updates re-render the map, not the whole console.
  */
-export function MapPanel({ navaids }: { navaids: Navaid[] }) {
+export function MapPanel() {
   const live = useLiveStores()
+  const navaids = useStore(live.navaids)
   const aircraftTracks = useStore(live.aircraftTracks)
   const sondeTracks = useStore(live.sondeTracks)
   const [selectedAircraftId, setSelectedAircraftId] = useState<string | null>(null)

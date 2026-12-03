@@ -1,6 +1,7 @@
 import { formatHz } from '../../lib/format.ts'
 import type { HardwareSource, HardwareSourceDiagnostic } from '../../types.ts'
 import { HardwareDiagnostics } from './HardwareDiagnostics.tsx'
+import './hardware.css'
 
 export function HardwareSourcePanel({
   sources,

@@ -6,38 +6,45 @@ import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
 import { getAltitudeBandColor } from '../aircraft/classify.ts'
 import { DEFAULT_CATEGORY_INFO, EMITTER_CATEGORY_INFO } from '../aircraft/emitterCategories.ts'
 
-export function getAircraftIcon(track: AircraftTrack, isSelected: boolean) {
+/**
+ * A marker icon plus a key naming everything it is drawn from. Replacing a Leaflet icon
+ * rebuilds the marker's DOM, so the map compares keys and only rebuilds when one changes.
+ */
+export type IconSpec = { key: string; build(): L.DivIcon }
+
+export function getAircraftIcon(track: AircraftTrack, isSelected: boolean): IconSpec {
   const info = (track.emitterCategory && EMITTER_CATEGORY_INFO[track.emitterCategory]) || DEFAULT_CATEGORY_INFO
   const useSelectedArt = isSelected && info.iconUrl === planeIconUrl
   const iconUrl = useSelectedArt ? selectedPlaneIconUrl : info.iconUrl
-  const rotation = info.rotatable ? track.trackDegrees ?? 0 : 0
+  // Whole degrees: finer headings are invisible at icon size and would only churn the DOM.
+  const rotation = info.rotatable ? Math.round(track.trackDegrees ?? 0) : 0
   const size = isSelected ? 34 : 24
   const bandColor = getAltitudeBandColor(track.altitudeFeet)
 
-  return L.divIcon({
+  return { key: `aircraft|${iconUrl}|${rotation}|${size}|${bandColor}|${isSelected}`, build: () => L.divIcon({
     className: isSelected ? 'aircraft-marker-icon selected' : 'aircraft-marker-icon',
     html: `<span class="altitude-band" style="background:${bandColor};"></span><img src="${iconUrl}" alt="" style="width:${size}px;height:${size}px;transform:rotate(${rotation}deg);" />`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     popupAnchor: [0, -size / 2],
-  })
+  }) }
 }
 
-export function getSondeIcon(sonde: SondeTrack, isSelected: boolean) {
+export function getSondeIcon(sonde: SondeTrack, isSelected: boolean): IconSpec {
   const size = isSelected ? 32 : 24
   const color = sonde.burstKill ? '#e06c75' : '#e5c07b'
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="${color}"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg>`
 
-  return L.divIcon({
+  return { key: `sonde|${sonde.serial}|${size}|${color}`, build: () => L.divIcon({
     className: isSelected ? 'sonde-marker-icon selected' : 'sonde-marker-icon',
     html: `<span class="sonde-symbol" title="RadioSonde ${escapeHtml(sonde.serial)}">${svg}</span>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     popupAnchor: [0, -size / 2],
-  })
+  }) }
 }
 
-export function getNavaidIcon(navaid: Navaid, isSelected: boolean) {
+export function getNavaidIcon(navaid: Navaid, isSelected: boolean): IconSpec {
   const size = isSelected ? 24 : 18
   let svg = ''
   let color = '#4fc3d9'
@@ -62,21 +69,21 @@ export function getNavaidIcon(navaid: Navaid, isSelected: boolean) {
   const width = size + 20
   const height = size + 14
 
-  return L.divIcon({
+  return { key: `navaid|${navaid.identifier}|${navaid.type}|${isSelected}`, build: () => L.divIcon({
     className: isSelected ? 'navaid-marker-icon selected' : 'navaid-marker-icon',
     html: `<div class="navaid-symbol-wrapper">${svg}<span class="navaid-label" style="border-color:${color};">${escapeHtml(navaid.identifier)}</span></div>`,
     iconSize: [width, height],
     iconAnchor: [width / 2, size / 2],
     popupAnchor: [0, -size / 2],
-  })
+  }) }
 }
 
-export function getClusterIcon(count: number, containsSelected: boolean) {
+export function getClusterIcon(count: number, containsSelected: boolean): IconSpec {
   const size = count > 20 ? 38 : count > 5 ? 32 : 26
-  return L.divIcon({
+  return { key: `cluster|${count}|${containsSelected}`, build: () => L.divIcon({
     className: containsSelected ? 'cluster-marker-icon selected' : 'cluster-marker-icon',
     html: `<span>${count}</span>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
-  })
+  }) }
 }

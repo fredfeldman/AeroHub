@@ -1,18 +1,74 @@
 import L from 'leaflet'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { copyToClipboard } from '../../lib/clipboard.ts'
-import { escapeHtml } from '../../lib/escapeHtml.ts'
-import { formatAge, formatTime } from '../../lib/format.ts'
-import { ALLEN_TX_CENTER, bearingDegreesFromCenter, distanceMilesFromCenter, MILES_TO_METERS } from '../../lib/geo.ts'
+import { ALLEN_TX_CENTER, MILES_TO_METERS } from '../../lib/geo.ts'
 import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
-import { classifyAircraft } from '../aircraft/classify.ts'
-import { describeEmitterCategory } from '../aircraft/emitterCategories.ts'
-import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon } from './icons.ts'
+import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon, type IconSpec } from './icons.ts'
+import { aircraftPopup, clusterPopup, navaidPopup, sondePopup } from './popups.ts'
 import { recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
 
 const RANGE_RING_MILES = [50, 100, 150, 200]
 
 const MAP_VIEW_STORAGE_KEY = 'aerohub-map-view'
+
+type MarkerSpec = {
+  latLng: L.LatLngExpression
+  icon: IconSpec
+  opacity: number
+  zIndexOffset: number
+  popup(): HTMLElement
+  onClick(): void
+}
+
+/** A marker plus what it was last drawn from, so an update touches only what changed. */
+type MarkerEntry = {
+  marker: L.Marker
+  iconKey: string
+  opacity: number
+  zIndexOffset: number
+  popup(): HTMLElement
+  onClick(): void
+}
+
+/** Creates or updates one marker. Popups are built only when opened, or when open and stale. */
+function syncMarker(map: L.Map, markers: Map<string, MarkerEntry>, id: string, spec: MarkerSpec) {
+  const entry = markers.get(id)
+
+  if (!entry) {
+    const created: MarkerEntry = { ...spec, iconKey: spec.icon.key, marker: L.marker(spec.latLng, { icon: spec.icon.build(), opacity: spec.opacity, zIndexOffset: spec.zIndexOffset }) }
+    // Both read through the entry, so they always use the latest data and handler.
+    created.marker.bindPopup(() => created.popup()).on('click', () => created.onClick()).addTo(map)
+    markers.set(id, created)
+    return
+  }
+
+  const latLng = L.latLng(spec.latLng)
+
+  if (!entry.marker.getLatLng().equals(latLng)) {
+    entry.marker.setLatLng(latLng)
+  }
+
+  if (entry.iconKey !== spec.icon.key) {
+    entry.marker.setIcon(spec.icon.build())
+    entry.iconKey = spec.icon.key
+  }
+
+  if (entry.opacity !== spec.opacity) {
+    entry.marker.setOpacity(spec.opacity)
+    entry.opacity = spec.opacity
+  }
+
+  if (entry.zIndexOffset !== spec.zIndexOffset) {
+    entry.marker.setZIndexOffset(spec.zIndexOffset)
+    entry.zIndexOffset = spec.zIndexOffset
+  }
+
+  entry.popup = spec.popup
+  entry.onClick = spec.onClick
+
+  if (entry.marker.isPopupOpen()) {
+    entry.marker.getPopup()?.update()
+  }
+}
 
 export function AircraftMap({
   tracks,
@@ -39,7 +95,7 @@ export function AircraftMap({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
-  const markersRef = useRef<Map<string, L.Marker>>(new Map())
+  const markersRef = useRef<Map<string, MarkerEntry>>(new Map())
   const historyRef = useRef<Map<string, TrackHistoryEntry[]>>(new Map())
   const trackLineRef = useRef<L.Polyline | null>(null)
   const rangeRingsRef = useRef<L.LayerGroup | null>(null)
@@ -99,30 +155,6 @@ export function AircraftMap({
       resizeObserver.disconnect()
       map.remove()
       mapRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    // Popup "Copy hex" buttons carry the id in a data attribute; a delegated listener
-    // avoids inline onclick handlers that would execute identifier text as script.
-    const container = containerRef.current
-
-    if (!container) {
-      return
-    }
-
-    const handleClick = (event: MouseEvent) => {
-      const button = (event.target as Element | null)?.closest<HTMLElement>('[data-copy-hex]')
-
-      if (button?.dataset.copyHex) {
-        void copyToClipboard(button.dataset.copyHex)
-      }
-    }
-
-    container.addEventListener('click', handleClick)
-
-    return () => {
-      container.removeEventListener('click', handleClick)
     }
   }, [])
 
@@ -249,29 +281,16 @@ export function AircraftMap({
     const renderAircraftMarker = (track: AircraftTrack) => {
       seenIds.add(track.aircraftIdentifier)
       const isSelected = track.aircraftIdentifier === selectedAircraftId
-      const label = track.callsign ?? track.aircraftIdentifier
-      const distance = distanceMilesFromCenter(track.latitude!, track.longitude!)
-      const bearing = bearingDegreesFromCenter(track.latitude!, track.longitude!)
-      const sourceLabel = track.provenance?.sourceName ?? track.sourceType ?? track.sourceId
-      const popupHtml = `<strong>${escapeHtml(label)}</strong> <span class="source-badge">${escapeHtml(track.sourceId)}</span><br />${escapeHtml(track.registration ?? 'Unregistered')} / ${escapeHtml(track.aircraftType ?? describeEmitterCategory(track.emitterCategory))}<br />${escapeHtml(track.aircraftIdentifier)} / ${escapeHtml(track.confidence)} / ${escapeHtml(classifyAircraft(track))}<br />Source: <em>${escapeHtml(sourceLabel)}</em><br />${track.altitudeFeet?.toLocaleString() ?? 'n/a'} ft / ${track.groundSpeedKnots?.toFixed(0) ?? 'n/a'} kt / ${track.trackDegrees?.toFixed(0) ?? 'n/a'}\u00b0<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(track.updatedAtUtc)} (updated ${formatTime(track.updatedAtUtc)})<br /><button type="button" data-copy-hex="${escapeHtml(track.aircraftIdentifier)}">Copy hex</button>`
-      const icon = getAircraftIcon(track, isSelected)
-      const existing = markersRef.current.get(track.aircraftIdentifier)
 
       recordTrackHistory(historyRef.current, track.aircraftIdentifier, track.latitude!, track.longitude!, new Date(track.updatedAtUtc).getTime())
-
-      if (existing) {
-        existing.setLatLng([track.latitude!, track.longitude!])
-        existing.setPopupContent(popupHtml)
-        existing.setOpacity(track.isStale ? 0.45 : 1)
-        existing.setIcon(icon)
-        existing.setZIndexOffset(isSelected ? 1000 : 0)
-      } else {
-        const marker = L.marker([track.latitude!, track.longitude!], { icon, opacity: track.isStale ? 0.45 : 1, zIndexOffset: isSelected ? 1000 : 0 })
-          .bindPopup(popupHtml)
-          .on('click', () => onSelectAircraft(track.aircraftIdentifier))
-          .addTo(map)
-        markersRef.current.set(track.aircraftIdentifier, marker)
-      }
+      syncMarker(map, markersRef.current, track.aircraftIdentifier, {
+        latLng: [track.latitude!, track.longitude!],
+        icon: getAircraftIcon(track, isSelected),
+        opacity: track.isStale ? 0.45 : 1,
+        zIndexOffset: isSelected ? 1000 : 0,
+        popup: () => aircraftPopup(track),
+        onClick: () => onSelectAircraft(track.aircraftIdentifier),
+      })
     }
 
     if (enableClustering) {
@@ -317,28 +336,19 @@ export function AircraftMap({
           const clusterId = `cluster-${cluster.tracks.map((item) => item.aircraftIdentifier).sort().join('-')}`
           seenIds.add(clusterId)
           const containsSelected = Boolean(selectedAircraftId && cluster.tracks.some((item) => item.aircraftIdentifier === selectedAircraftId))
-          const icon = getClusterIcon(cluster.tracks.length, containsSelected)
-          const popupHtml = `<strong>Group of ${cluster.tracks.length} aircraft</strong><br />${cluster.tracks.map((item) => escapeHtml(item.callsign ?? item.aircraftIdentifier)).slice(0, 5).join(', ')}${cluster.tracks.length > 5 ? '\u2026' : ''}`
-          const existing = markersRef.current.get(clusterId)
 
           for (const track of cluster.tracks) {
             recordTrackHistory(historyRef.current, track.aircraftIdentifier, track.latitude!, track.longitude!, new Date(track.updatedAtUtc).getTime())
           }
 
-          if (existing) {
-            existing.setLatLng([cluster.centerLat, cluster.centerLon])
-            existing.setPopupContent(popupHtml)
-            existing.setIcon(icon)
-            existing.setZIndexOffset(containsSelected ? 1000 : 100)
-          } else {
-            const marker = L.marker([cluster.centerLat, cluster.centerLon], { icon, zIndexOffset: containsSelected ? 1000 : 100 })
-              .bindPopup(popupHtml)
-              .on('click', () => {
-                map.setView([cluster.centerLat, cluster.centerLon], zoom + 2)
-              })
-              .addTo(map)
-            markersRef.current.set(clusterId, marker)
-          }
+          syncMarker(map, markersRef.current, clusterId, {
+            latLng: [cluster.centerLat, cluster.centerLon],
+            icon: getClusterIcon(cluster.tracks.length, containsSelected),
+            opacity: 1,
+            zIndexOffset: containsSelected ? 1000 : 100,
+            popup: () => clusterPopup(cluster.tracks),
+            onClick: () => map.setView([cluster.centerLat, cluster.centerLon], zoom + 2),
+          })
         }
       }
     } else {
@@ -355,28 +365,16 @@ export function AircraftMap({
       const id = `sonde-${sonde.serial}`
       seenIds.add(id)
       const isSelected = id === selectedAircraftId
-      const distance = distanceMilesFromCenter(sonde.latitude, sonde.longitude)
-      const bearing = bearingDegreesFromCenter(sonde.latitude, sonde.longitude)
-      const altFt = sonde.altitudeMeters ? Math.round(sonde.altitudeMeters * 3.28084) : undefined
-      const popupHtml = `<strong>🎈 RadioSonde ${escapeHtml(sonde.serial)}</strong><br />Type: ${escapeHtml(sonde.sondeType ?? 'Unknown')}<br />Alt: ${sonde.altitudeMeters?.toLocaleString() ?? 'n/a'} m (${altFt?.toLocaleString() ?? 'n/a'} ft)<br />Ascent: ${sonde.ascentRateMetersPerSecond != null ? (sonde.ascentRateMetersPerSecond > 0 ? '+' : '') + sonde.ascentRateMetersPerSecond.toFixed(1) + ' m/s' : 'n/a'}<br />PTU: ${sonde.temperatureCelsius?.toFixed(1) ?? 'n/a'} \u00b0C / ${sonde.humidityPercent?.toFixed(1) ?? 'n/a'} % RH / ${sonde.pressureHpa?.toFixed(1) ?? 'n/a'} hPa<br />Freq: ${sonde.frequencyMHz?.toFixed(3) ?? 'n/a'} MHz | Frame ${sonde.frameSequence ?? 'n/a'}<br />${distance.toFixed(0)} mi @ ${bearing.toFixed(0)}\u00b0 from center<br />${formatAge(sonde.updatedAtUtc)} (updated ${formatTime(sonde.updatedAtUtc)})`
-      const icon = getSondeIcon(sonde, isSelected)
-      const existing = markersRef.current.get(id)
 
       recordTrackHistory(historyRef.current, id, sonde.latitude, sonde.longitude, new Date(sonde.updatedAtUtc).getTime())
-
-      if (existing) {
-        existing.setLatLng([sonde.latitude, sonde.longitude])
-        existing.setPopupContent(popupHtml)
-        existing.setOpacity(sonde.isStale ? 0.45 : 1)
-        existing.setIcon(icon)
-        existing.setZIndexOffset(isSelected ? 1000 : 0)
-      } else {
-        const marker = L.marker([sonde.latitude, sonde.longitude], { icon, opacity: sonde.isStale ? 0.45 : 1, zIndexOffset: isSelected ? 1000 : 0 })
-          .bindPopup(popupHtml)
-          .on('click', () => onSelectAircraft(id))
-          .addTo(map)
-        markersRef.current.set(id, marker)
-      }
+      syncMarker(map, markersRef.current, id, {
+        latLng: [sonde.latitude, sonde.longitude],
+        icon: getSondeIcon(sonde, isSelected),
+        opacity: sonde.isStale ? 0.45 : 1,
+        zIndexOffset: isSelected ? 1000 : 0,
+        popup: () => sondePopup(sonde),
+        onClick: () => onSelectAircraft(id),
+      })
     }
 
     if (showNavaids) {
@@ -384,29 +382,22 @@ export function AircraftMap({
         const id = `navaid-${navaid.identifier}`
         seenIds.add(id)
         const isSelected = id === selectedAircraftId
-        const popupHtml = `<strong>📡 ${escapeHtml(navaid.identifier)} &mdash; ${escapeHtml(navaid.name)}</strong><br />Type: <strong>${escapeHtml(navaid.type)}</strong><br />Freq: ${navaid.frequencyMHz.toFixed(2)} MHz<br />${navaid.associatedAirport ? `Airport: ${escapeHtml(navaid.associatedAirport)}<br />` : ''}${navaid.elevationFeet ? `Elevation: ${navaid.elevationFeet.toLocaleString()} ft<br />` : ''}${navaid.distanceMilesFromCenter.toFixed(1)} mi @ ${navaid.bearingDegreesFromCenter.toFixed(0)}\u00b0 from center<br />${navaid.usageNotes ? `<em>${escapeHtml(navaid.usageNotes)}</em>` : ''}`
-        const icon = getNavaidIcon(navaid, isSelected)
-        const existing = markersRef.current.get(id)
 
-        if (existing) {
-          existing.setLatLng([navaid.latitude, navaid.longitude])
-          existing.setPopupContent(popupHtml)
-          existing.setIcon(icon)
-          existing.setZIndexOffset(isSelected ? 500 : 100)
-        } else {
-          const marker = L.marker([navaid.latitude, navaid.longitude], { icon, zIndexOffset: isSelected ? 500 : 100 })
-            .bindPopup(popupHtml)
-            .on('click', () => onSelectAircraft(id))
-            .addTo(map)
-          markersRef.current.set(id, marker)
-        }
+        syncMarker(map, markersRef.current, id, {
+          latLng: [navaid.latitude, navaid.longitude],
+          icon: getNavaidIcon(navaid, isSelected),
+          opacity: 1,
+          zIndexOffset: isSelected ? 500 : 100,
+          popup: () => navaidPopup(navaid),
+          onClick: () => onSelectAircraft(id),
+        })
       }
     }
 
-    for (const [aircraftIdentifier, marker] of markersRef.current) {
-      if (!seenIds.has(aircraftIdentifier)) {
-        marker.remove()
-        markersRef.current.delete(aircraftIdentifier)
+    for (const [markerId, entry] of markersRef.current) {
+      if (!seenIds.has(markerId)) {
+        entry.marker.remove()
+        markersRef.current.delete(markerId)
       }
     }
 
@@ -414,7 +405,7 @@ export function AircraftMap({
     redrawPlaybackMarker()
 
     if (followSelectedAircraft && selectedAircraftId) {
-      const selectedMarker = markersRef.current.get(selectedAircraftId)
+      const selectedMarker = markersRef.current.get(selectedAircraftId)?.marker
 
       if (selectedMarker) {
         map.panTo(selectedMarker.getLatLng())
@@ -424,7 +415,7 @@ export function AircraftMap({
 
   useEffect(() => {
     const map = mapRef.current
-    const marker = selectedAircraftId ? markersRef.current.get(selectedAircraftId) : undefined
+    const marker = selectedAircraftId ? markersRef.current.get(selectedAircraftId)?.marker : undefined
 
     if (!map || !marker) {
       return

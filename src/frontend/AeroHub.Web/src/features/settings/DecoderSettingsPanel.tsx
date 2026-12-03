@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { DecoderSettings } from '../../types.ts'
+import './settings.css'
 
 export function DecoderSettingsPanel({
   settings,

@@ -26,7 +26,7 @@ import type {
   WefaxDecoderState,
   WefaxLineBatch,
 } from '../types.ts'
-import type { LiveStores } from './liveStores.ts'
+import { logActivity, type LiveStores } from './liveStores.ts'
 import { upsertBy } from './store.ts'
 
 const RECENT_MESSAGES = 25
@@ -36,15 +36,12 @@ const WEFAX_LINE_HISTORY = 140
 
 export type HubCallbacks = {
   onStateChange(state: HubConnectionState): void
-  onActivity(message: string): void
-  /** WEFAX state also seeds the operator's invert/slant controls. */
-  onWefaxState(state: WefaxDecoderState): void
 }
 
 const byId = (item: { id: string }) => item.id
 
 /** Routes every hub event into the live stores. Exported for tests. */
-export function registerHubHandlers(on: (event: string, handler: (payload: never) => void) => void, stores: LiveStores, callbacks: Pick<HubCallbacks, 'onWefaxState'>) {
+export function registerHubHandlers(on: (event: string, handler: (payload: never) => void) => void, stores: LiveStores) {
   const handle = <T,>(event: string, handler: (payload: T) => void) => on(event, handler as (payload: never) => void)
 
   handle<NormalizedAviationMessage[]>('message.snapshot', (snapshot) => stores.messages.set(sortMessages(snapshot)))
@@ -85,7 +82,8 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
 
   handle<WefaxDecoderState>('wefax.state', (state) => {
     stores.wefaxState.set(state)
-    callbacks.onWefaxState(state)
+    // A pushed decoder state also reseeds the operator's invert/slant controls.
+    stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
   })
   handle<WefaxLineBatch>('wefax.lines', (batch) => {
     stores.wefaxState.set(batch.state)
@@ -123,18 +121,18 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
     .withAutomaticReconnect()
     .build()
 
-  registerHubHandlers((event, handler) => connection.on(event, handler), stores, callbacks)
+  registerHubHandlers((event, handler) => connection.on(event, handler), stores)
 
   connection.onreconnecting(() => {
     if (!disposed) {
       callbacks.onStateChange(HubConnectionState.Reconnecting)
-      callbacks.onActivity('Live updates disconnected, reconnecting…')
+      logActivity(stores, 'Live updates disconnected, reconnecting…')
     }
   })
   connection.onreconnected(() => {
     if (!disposed) {
       callbacks.onStateChange(HubConnectionState.Connected)
-      callbacks.onActivity('Live updates reconnected')
+      logActivity(stores, 'Live updates reconnected')
     }
     void requestSnapshots()
   })

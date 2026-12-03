@@ -5,6 +5,7 @@ import { SelectedAircraftCard } from './SelectedAircraftCard.tsx'
 import { AIRCRAFT_CLASS_COLORS, classifyAircraft } from './classify.ts'
 import { describeEmitterCategory } from './emitterCategories.ts'
 import { sortAircraftTracks } from './tracks.ts'
+import './aircraft.css'
 
 export function AircraftListPanel({
   tracks,

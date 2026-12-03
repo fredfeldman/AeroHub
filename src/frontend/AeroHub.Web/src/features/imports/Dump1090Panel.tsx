@@ -1,6 +1,7 @@
 import { formatTime } from '../../lib/format.ts'
 import type { Dump1090ConnectionSnapshot, Dump1090FormState, ImportDiagnostic } from '../../types.ts'
 import { ImportDiagnostics } from './ImportDiagnostics.tsx'
+import './imports.css'
 
 export function Dump1090Panel({
   status,

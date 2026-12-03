@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
 import { registerHubHandlers } from './hubClient.ts'
 import { createLiveStores } from './liveStores.ts'
@@ -6,14 +6,13 @@ import { createLiveStores } from './liveStores.ts'
 function setup() {
   const handlers = new Map<string, (payload: never) => void>()
   const stores = createLiveStores()
-  const onWefaxState = vi.fn()
-  registerHubHandlers((event, handler) => handlers.set(event, handler), stores, { onWefaxState })
+  registerHubHandlers((event, handler) => handlers.set(event, handler), stores)
   const emit = (event: string, payload: unknown) => {
     const handler = handlers.get(event)
     if (!handler) throw new Error(`No handler for ${event}`)
     handler(payload as never)
   }
-  return { stores, emit, onWefaxState, handlers }
+  return { stores, emit }
 }
 
 function track(id: string, altitudeFeet?: number) {
@@ -40,13 +39,21 @@ describe('registerHubHandlers', () => {
     expect(stores.messages.get()[0].id).toBe('m29')
   })
 
-  it('stores WEFAX state and hands it to the controls callback', () => {
-    const { stores, emit, onWefaxState } = setup()
+  it('stores WEFAX state and reseeds the invert/slant controls from it', () => {
+    const { stores, emit } = setup()
     const state = { syncState: 'Locked', isInverted: true, slantCorrection: 1.5 } as unknown as WefaxDecoderState
     emit('wefax.state', state)
 
     expect(stores.wefaxState.get()).toBe(state)
-    expect(onWefaxState).toHaveBeenCalledWith(state)
+    expect(stores.wefaxControls.get()).toEqual({ isInverted: true, slantCorrection: 1.5 })
+  })
+
+  it('leaves the controls alone when only lines arrive', () => {
+    const { stores, emit } = setup()
+    stores.wefaxControls.set({ isInverted: true, slantCorrection: 2 })
+    emit('wefax.lines', { state: { isInverted: false, slantCorrection: 0 }, lines: [] })
+
+    expect(stores.wefaxControls.get()).toEqual({ isInverted: true, slantCorrection: 2 })
   })
 
   it('caps the WEFAX line history at 140 lines', () => {

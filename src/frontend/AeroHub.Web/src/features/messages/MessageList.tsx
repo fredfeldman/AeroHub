@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { copyToClipboard } from '../../lib/clipboard.ts'
 import { formatTime } from '../../lib/format.ts'
 import type { NormalizedAviationMessage } from '../../types.ts'
+import './messages.css'
 
 export function MessageList({
   messages,

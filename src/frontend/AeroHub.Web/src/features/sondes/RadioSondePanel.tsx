@@ -1,5 +1,6 @@
 import { formatAge, formatTime } from '../../lib/format.ts'
 import type { SondeTrack } from '../../types.ts'
+import './sondes.css'
 
 export function RadioSondePanel({
   sondes,

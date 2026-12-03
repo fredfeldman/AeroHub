@@ -1,0 +1,44 @@
+.hardware-panel {
+  margin-top: 16px;
+}
+
+.hardware-source-list {
+  display: grid;
+  gap: 10px;
+}
+
+.hardware-source-list article {
+  border: 1px solid #26333a;
+  background: #101a20;
+  padding: 10px;
+}
+
+.hardware-source-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.hardware-source-header strong,
+.hardware-source-header span {
+  display: block;
+}
+
+.hardware-source-header span,
+.source-capabilities {
+  color: #8fa2aa;
+  font-size: 13px;
+}
+
+.hardware-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.source-capabilities {
+  margin: 10px 0;
+}
+
+.hardware-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}

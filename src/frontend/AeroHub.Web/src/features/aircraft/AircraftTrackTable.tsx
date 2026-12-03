@@ -1,6 +1,7 @@
 import { formatCoordinate, formatTime } from '../../lib/format.ts'
 import type { AircraftTrack } from '../../types.ts'
 import { describeEmitterCategory } from './emitterCategories.ts'
+import './aircraft.css'
 
 export function AircraftTrackTable({ tracks, isLoading }: { tracks: AircraftTrack[]; isLoading: boolean }) {
   if (tracks.length === 0) {

@@ -1,5 +1,6 @@
 import type { ExternalDecoderDiagnostic, ExternalDecoderProcess } from '../../types.ts'
 import { ExternalDiagnostics } from './ExternalDiagnostics.tsx'
+import './imports.css'
 
 export function ExternalDecoderPanel({
   processes,

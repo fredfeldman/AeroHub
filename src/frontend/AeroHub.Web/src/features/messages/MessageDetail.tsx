@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { copyToClipboard } from '../../lib/clipboard.ts'
 import type { NormalizedAviationMessage } from '../../types.ts'
 import { DatalinkDetail } from './DatalinkDetail.tsx'
+import './messages.css'
 
 export function MessageDetail({ message }: { message?: NormalizedAviationMessage }) {
   const [copyState, setCopyState] = useState('Copy raw payload')
