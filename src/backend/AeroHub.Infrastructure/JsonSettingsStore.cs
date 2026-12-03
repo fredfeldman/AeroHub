@@ -117,7 +117,8 @@ public sealed class JsonSettingsStore : ISettingsStore
             HardwareSources: input.HardwareSources ?? defaults.HardwareSources,
             FrequencyProfiles: input.FrequencyProfiles ?? defaults.FrequencyProfiles,
             StaleTrackTimeoutMinutes: input.StaleTrackTimeoutMinutes > 0 ? input.StaleTrackTimeoutMinutes : 15,
-            MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter
+            MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter,
+            ExternalDecoders: input.ExternalDecoders ?? []
         );
     }
 }

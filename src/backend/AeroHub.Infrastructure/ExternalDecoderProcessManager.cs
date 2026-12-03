@@ -1,24 +1,93 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Decoders.Acars;
+using AeroHub.Infrastructure.ExternalDecoders;
+using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
 
-public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecoderProcessManager
+/// <summary>
+/// Supervises the external decoders. dumphfdl and dumpvdl2 are launched as real processes
+/// with JSON output on stdout; every line goes through <see cref="DumpDecoderJsonAdapter"/>
+/// and the same mapper the sample imports use. A decoder that exits on its own is restarted
+/// with a growing delay until it reaches its restart limit. The scenario simulation is kept
+/// for exercising the UI without a decoder installed.
+/// </summary>
+public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManager, IDisposable
 {
+    /// <summary>Added to every launch so the decoder writes one JSON frame per line to stdout.</summary>
+    public const string JsonOutputArgument = "--output decoded:json:file:path=-";
+
     private const int MaximumDiagnostics = 200;
+    private const int MaximumArgumentLength = 2000;
+    private const int MaximumOutputLineLength = 64 * 1024;
+    private const int DuplicateWindow = 500;
+    private static readonly TimeSpan StableRunTime = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan StatePublishInterval = TimeSpan.FromSeconds(1);
+    private static readonly HashSet<string> LaunchableDecoders = new(StringComparer.OrdinalIgnoreCase) { "dumphfdl", "dumpvdl2" };
+
+    private readonly IClock _clock;
+    private readonly IMessageBus? _messageBus;
+    private readonly IAcarsMessageParser? _acarsMessageParser;
+    private readonly IAircraftTrackStore? _aircraftTrackStore;
+    private readonly IMessageSequence? _messageSequence;
+    private readonly ISettingsStore? _settingsStore;
     private readonly object _gate = new();
     private readonly List<ExternalDecoderDiagnostic> _diagnostics = [];
-    private readonly Dictionary<string, ExternalDecoderProcessSnapshot> _processes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["dumphfdl"] = new ExternalDecoderProcessSnapshot("dumphfdl", "dumphfdl HFDL decoder", SourceState.Offline, "dumphfdl", null, 0, 3, null, null, null),
-        ["dumpvdl2"] = new ExternalDecoderProcessSnapshot("dumpvdl2", "dumpvdl2 VDL2 decoder", SourceState.Offline, "dumpvdl2", null, 0, 3, null, null, null),
-        ["dump1090"] = new ExternalDecoderProcessSnapshot("dump1090", "dump1090 ADS-B decoder", SourceState.Offline, "dump1090", null, 0, 3, null, null, null)
-    };
+    private readonly Dictionary<string, ExternalDecoderProcessSnapshot> _processes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RunningDecoder> _running = new(StringComparer.OrdinalIgnoreCase);
     private int _diagnosticSequence;
+
+    public ExternalDecoderProcessManager(
+        IClock clock,
+        IMessageBus? messageBus = null,
+        IAcarsMessageParser? acarsMessageParser = null,
+        IAircraftTrackStore? aircraftTrackStore = null,
+        IMessageSequence? messageSequence = null,
+        ISettingsStore? settingsStore = null)
+    {
+        _clock = clock;
+        _messageBus = messageBus;
+        _acarsMessageParser = acarsMessageParser;
+        _aircraftTrackStore = aircraftTrackStore;
+        _messageSequence = messageSequence;
+        _settingsStore = settingsStore;
+
+        var saved = _settingsStore?.GetSettings().ExternalDecoders ?? [];
+
+        foreach (var (id, name) in new[] { ("dumphfdl", "dumphfdl HFDL decoder"), ("dumpvdl2", "dumpvdl2 VDL2 decoder"), ("dump1090", "dump1090 ADS-B decoder") })
+        {
+            var settings = saved.FirstOrDefault(entry => string.Equals(entry.ProcessId, id, StringComparison.OrdinalIgnoreCase));
+            var canLaunch = LaunchableDecoders.Contains(id);
+
+            _processes[id] = new ExternalDecoderProcessSnapshot(
+                id, name, SourceState.Offline, id, null, 0, 3, null, null, null,
+                CanLaunch: canLaunch,
+                ExecutablePath: canLaunch ? (string.IsNullOrWhiteSpace(settings?.ExecutablePath) ? id : settings.ExecutablePath) : null,
+                Arguments: canLaunch ? settings?.Arguments ?? string.Empty : null);
+        }
+
+        foreach (var settings in saved.Where(entry => entry.AutoStart && LaunchableDecoders.Contains(entry.ProcessId)))
+        {
+            try
+            {
+                _ = StartAsync(settings.ProcessId, new ExternalDecoderStartRequest(settings.ExecutablePath, settings.Arguments));
+            }
+            catch (InvalidOperationException exception)
+            {
+                AddDiagnostic(settings.ProcessId, "Error", "EXTERNAL_DECODER_AUTOSTART_FAILED", $"Could not auto-start {settings.ProcessId}: {exception.Message}");
+            }
+        }
+    }
 
     public event EventHandler<ExternalDecoderDiagnostic>? DiagnosticReceived;
 
     public event EventHandler<ExternalDecoderProcessSnapshot>? ProcessStateChanged;
+
+    /// <summary>Delay before the first automatic restart; it doubles for each further one.</summary>
+    public TimeSpan RestartDelay { get; init; } = TimeSpan.FromSeconds(2);
 
     public IReadOnlyList<ExternalDecoderProcessSnapshot> GetProcesses()
     {
@@ -41,6 +110,90 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
         }
     }
 
+    public Task<ExternalDecoderProcessSnapshot> StartAsync(string processId, ExternalDecoderStartRequest request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var current = GetProcess(processId);
+
+        if (!current.CanLaunch)
+        {
+            throw new InvalidOperationException($"{current.Id} is not launched by AeroHub; connect to it from the Imports panel instead.");
+        }
+
+        if (_messageBus is null || _acarsMessageParser is null || _aircraftTrackStore is null || _messageSequence is null)
+        {
+            throw new InvalidOperationException("Launching decoders needs the message pipeline, which this instance was created without.");
+        }
+
+        var executablePath = string.IsNullOrWhiteSpace(request.ExecutablePath) ? current.ExecutablePath ?? current.Id : request.ExecutablePath.Trim();
+        var arguments = request.Arguments is null ? current.Arguments ?? string.Empty : request.Arguments.Trim();
+        ValidateArguments(arguments);
+        var resolvedPath = ResolveExecutable(current.Id, executablePath);
+        var running = new RunningDecoder(resolvedPath, arguments);
+
+        lock (_gate)
+        {
+            if (_running.ContainsKey(current.Id))
+            {
+                throw new InvalidOperationException($"{current.Id} is already running.");
+            }
+
+            _running[current.Id] = running;
+        }
+
+        SetProcess(GetProcess(current.Id) with
+        {
+            State = SourceState.Starting,
+            ExecutablePath = executablePath,
+            Arguments = arguments,
+            RestartCount = 0,
+            LastError = null,
+            LinesRead = 0,
+            MessagesPublished = 0,
+            FramesWithoutMessages = 0,
+        });
+        PersistSettings(current.Id, executablePath, arguments, autoStart: true);
+        running.Supervisor = Task.Run(() => SuperviseAsync(current.Id, running));
+        return Task.FromResult(GetProcess(current.Id));
+    }
+
+    public async Task<ExternalDecoderProcessSnapshot> StopAsync(string processId, CancellationToken cancellationToken = default)
+    {
+        var current = GetProcess(processId);
+        RunningDecoder? running;
+
+        lock (_gate)
+        {
+            _running.Remove(current.Id, out running);
+        }
+
+        if (running is not null)
+        {
+            running.Cancellation.Cancel();
+            running.Kill();
+
+            try
+            {
+                await running.Supervisor.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                AddDiagnostic(current.Id, "Warning", "EXTERNAL_DECODER_STOP_SLOW", $"{current.Id} did not exit within 10 seconds of being stopped.");
+            }
+
+            running.Cancellation.Dispose();
+            AddDiagnostic(current.Id, "Info", "EXTERNAL_DECODER_STOPPED", $"Stopped {current.Id}.");
+        }
+
+        if (current.CanLaunch)
+        {
+            PersistSettings(current.Id, current.ExecutablePath ?? current.Id, current.Arguments ?? string.Empty, autoStart: false);
+        }
+
+        SetProcess(GetProcess(current.Id) with { State = SourceState.Offline, ProcessId = null, LastStoppedAtUtc = _clock.UtcNow });
+        return GetProcess(current.Id);
+    }
+
     public Task<ExternalDecoderSimulationResult> SimulateAsync(string processId, string scenario, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -50,6 +203,14 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
             throw new InvalidOperationException($"Unknown external decoder process '{processId}'.");
         }
 
+        lock (_gate)
+        {
+            if (_running.ContainsKey(processId))
+            {
+                throw new InvalidOperationException($"{processId} is running; stop it before simulating scenarios.");
+            }
+        }
+
         var normalizedScenario = scenario.Trim().ToLowerInvariant();
         var current = GetProcess(processId);
         var updated = normalizedScenario switch
@@ -57,14 +218,8 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
             "start" => current with
             {
                 State = SourceState.Online,
-                DetectedVersion = current.Id switch
-                {
-                    "dumphfdl" => "dumphfdl sample-1",
-                    "dumpvdl2" => "dumpvdl2 sample-1",
-                    "dump1090" => "dump1090 sample-1",
-                    _ => $"{current.Id} sample-1"
-                },
-                LastStartedAtUtc = clock.UtcNow,
+                DetectedVersion = $"{current.Id} sample-1",
+                LastStartedAtUtc = _clock.UtcNow,
                 LastError = null
             },
             "crash" => current with
@@ -87,23 +242,347 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
             {
                 State = SourceState.Failed,
                 RestartCount = current.RestartLimit,
-                LastStoppedAtUtc = clock.UtcNow,
+                LastStoppedAtUtc = _clock.UtcNow,
                 LastError = "Restart limit reached."
             },
             _ => throw new InvalidOperationException($"Unknown external decoder scenario '{scenario}'.")
         };
 
         SetProcess(updated);
-        AddDiagnostic(processId, normalizedScenario);
+        AddScenarioDiagnostic(processId, normalizedScenario);
 
         return Task.FromResult(new ExternalDecoderSimulationResult(processId, normalizedScenario, updated.State, updated.RestartCount, updated.LastError));
+    }
+
+    public void Dispose()
+    {
+        RunningDecoder[] running;
+
+        lock (_gate)
+        {
+            running = [.. _running.Values];
+            _running.Clear();
+        }
+
+        foreach (var decoder in running)
+        {
+            decoder.Cancellation.Cancel();
+            decoder.Kill();
+        }
+    }
+
+    /// <summary>
+    /// Finds the executable the way a shell would (a bare name is looked up on PATH) and
+    /// checks that it is the decoder it claims to be, so the endpoint can't launch an
+    /// arbitrary program.
+    /// </summary>
+    public static string ResolveExecutable(string processId, string executablePath)
+    {
+        if (executablePath.IndexOfAny(['\r', '\n', '\0']) >= 0)
+        {
+            throw new InvalidOperationException("The executable path contains invalid characters.");
+        }
+
+        if (!string.Equals(Path.GetFileNameWithoutExtension(executablePath), processId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"The executable for {processId} must be named {processId} (got '{Path.GetFileName(executablePath)}').");
+        }
+
+        var hasDirectory = executablePath.Contains(Path.DirectorySeparatorChar) || executablePath.Contains(Path.AltDirectorySeparatorChar);
+
+        if (hasDirectory)
+        {
+            return File.Exists(executablePath)
+                ? Path.GetFullPath(executablePath)
+                : throw new InvalidOperationException($"{executablePath} does not exist.");
+        }
+
+        var extensions = OperatingSystem.IsWindows() && !Path.HasExtension(executablePath) ? new[] { ".exe", ".cmd", ".bat" } : [string.Empty];
+
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var extension in extensions)
+            {
+                var candidate = Path.Combine(directory.Trim('"'), executablePath + extension);
+
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        throw new InvalidOperationException($"{executablePath} was not found on PATH. Install it or give the full path to the executable.");
+    }
+
+    private static void ValidateArguments(string arguments)
+    {
+        if (arguments.Length > MaximumArgumentLength || arguments.IndexOfAny(['\r', '\n', '\0']) >= 0)
+        {
+            throw new InvalidOperationException($"Decoder arguments must be a single line of at most {MaximumArgumentLength} characters.");
+        }
+    }
+
+    private async Task SuperviseAsync(string processId, RunningDecoder running)
+    {
+        var token = running.Cancellation.Token;
+        var restarts = 0;
+
+        while (!token.IsCancellationRequested)
+        {
+            var runTime = Stopwatch.StartNew();
+            string exitDescription;
+
+            try
+            {
+                exitDescription = await RunOnceAsync(processId, running, token);
+            }
+            catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException)
+            {
+                exitDescription = $"Could not run {processId}: {exception.Message}";
+            }
+            catch (Exception exception)
+            {
+                exitDescription = $"{processId} output handling failed: {exception.Message}";
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            // A decoder that ran for a while before exiting gets a fresh set of restarts.
+            restarts = runTime.Elapsed >= StableRunTime ? 1 : restarts + 1;
+            var limit = GetProcess(processId).RestartLimit;
+
+            if (restarts > limit)
+            {
+                lock (_gate)
+                {
+                    if (_running.TryGetValue(processId, out var registered) && ReferenceEquals(registered, running))
+                    {
+                        _running.Remove(processId);
+                    }
+                }
+
+                SetProcess(GetProcess(processId) with
+                {
+                    State = SourceState.Failed,
+                    ProcessId = null,
+                    RestartCount = limit,
+                    LastStoppedAtUtc = _clock.UtcNow,
+                    LastError = exitDescription,
+                });
+                AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"{processId} reached its restart limit. Last exit: {exitDescription}");
+                return;
+            }
+
+            var delay = RestartDelay * Math.Pow(2, restarts - 1);
+            SetProcess(GetProcess(processId) with
+            {
+                State = SourceState.Degraded,
+                ProcessId = null,
+                RestartCount = restarts,
+                LastStoppedAtUtc = _clock.UtcNow,
+                LastError = exitDescription,
+            });
+            AddDiagnostic(processId, "Warning", "EXTERNAL_DECODER_CRASH", $"{exitDescription} Restarting in {delay.TotalSeconds:0.#} s ({restarts} of {limit}).");
+
+            try
+            {
+                await Task.Delay(delay, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<string> RunOnceAsync(string processId, RunningDecoder running, CancellationToken token)
+    {
+        var startInfo = new ProcessStartInfo(running.ExecutablePath)
+        {
+            Arguments = $"{running.Arguments} {JsonOutputArgument}".Trim(),
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+        };
+
+        using var process = new Process { StartInfo = startInfo };
+        process.Start();
+        running.Process = process;
+        process.StandardInput.Close();
+
+        if (token.IsCancellationRequested)
+        {
+            running.Kill();
+        }
+
+        SetProcess(GetProcess(processId) with
+        {
+            State = SourceState.Online,
+            ProcessId = process.Id,
+            LastStartedAtUtc = _clock.UtcNow,
+            LastError = null,
+        });
+        AddDiagnostic(processId, "Info", "EXTERNAL_DECODER_STARTED", $"Started {processId} (pid {process.Id}): {Path.GetFileName(running.ExecutablePath)} {startInfo.Arguments}");
+
+        var stderr = ReadStandardErrorAsync(processId, process);
+        var output = new OutputState(
+            new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow),
+            new ImportSourceDefinition(
+                $"live-{processId}",
+                $"{processId} live decoder",
+                processId == "dumphfdl" ? "hfdl" : "vdl2",
+                "stdout",
+                $"application/json; decoder={processId}"));
+
+        using var flushStop = new CancellationTokenSource();
+        var flush = FlushCountersAsync(processId, output, flushStop.Token);
+
+        while (await process.StandardOutput.ReadLineAsync() is { } line)
+        {
+            await HandleOutputLineAsync(processId, line, output, token);
+        }
+
+        await process.WaitForExitAsync();
+        await flushStop.CancelAsync();
+        await flush;
+        PublishCounters(processId, output);
+        var lastError = await stderr;
+        return $"{processId} exited with code {process.ExitCode}{(lastError is null ? "." : $": {lastError}")}";
+    }
+
+    private async Task HandleOutputLineAsync(string processId, string line, OutputState output, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        output.LinesRead++;
+        output.LastOutputAtUtc = _clock.UtcNow;
+        var converted = line.Length > MaximumOutputLineLength
+            ? new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, $"Output line exceeded {MaximumOutputLineLength} characters.")
+            : DumpDecoderJsonAdapter.Convert(line);
+
+        if (converted.Version is { } version && version != output.Version)
+        {
+            output.Version = version;
+            SetProcess(GetProcess(processId) with { DetectedVersion = $"{processId} {version}" });
+        }
+
+        switch (converted.Kind)
+        {
+            case DumpDecoderLineKind.Malformed:
+                output.MalformedLines++;
+
+                // A decoder started with the wrong options can print nothing but noise; report
+                // the 1st, 10th, 100th... such line rather than every one.
+                if (IsPowerOfTen(output.MalformedLines))
+                {
+                    AddDiagnostic(processId, "Warning", "EXTERNAL_DECODER_MALFORMED_OUTPUT", $"{converted.Problem} ({output.MalformedLines} malformed line(s) so far.)");
+                }
+
+                break;
+            case DumpDecoderLineKind.NoMessage:
+                output.FramesWithoutMessages++;
+                break;
+            case DumpDecoderLineKind.Message:
+                var context = new ImportRecordContext(output.Source, $"{processId}:stdout", (int)Math.Min(output.LinesRead, int.MaxValue));
+                var outcome = await output.Mapper.MapAsync(converted.Record, context, token);
+
+                if (outcome.Accepted)
+                {
+                    output.MessagesPublished++;
+                }
+                else
+                {
+                    AddDiagnostic(processId, outcome.Severity, outcome.Code, outcome.Message);
+                }
+
+                break;
+        }
+
+        output.Dirty = true;
+    }
+
+    /// <summary>Counters change on every frame; the UI only needs them about once a second.</summary>
+    private async Task FlushCountersAsync(string processId, OutputState output, CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(StatePublishInterval);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                if (output.Dirty)
+                {
+                    PublishCounters(processId, output);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void PublishCounters(string processId, OutputState output)
+    {
+        output.Dirty = false;
+        SetProcess(GetProcess(processId) with
+        {
+            LinesRead = output.LinesRead,
+            MessagesPublished = output.MessagesPublished,
+            FramesWithoutMessages = output.FramesWithoutMessages,
+            LastOutputAtUtc = output.LastOutputAtUtc,
+        });
+    }
+
+    private async Task<string?> ReadStandardErrorAsync(string processId, Process process)
+    {
+        string? lastLine = null;
+        var reported = 0;
+
+        while (await process.StandardError.ReadLineAsync() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            lastLine = line.Length > 300 ? line[..300] : line;
+
+            // Startup banners and errors are useful; a decoder that logs continuously is not.
+            if (reported++ < 20)
+            {
+                AddDiagnostic(processId, "Info", "EXTERNAL_DECODER_STDERR", lastLine);
+            }
+        }
+
+        return lastLine;
+    }
+
+    private static bool IsPowerOfTen(long value)
+    {
+        while (value >= 10 && value % 10 == 0)
+        {
+            value /= 10;
+        }
+
+        return value == 1;
     }
 
     private ExternalDecoderProcessSnapshot GetProcess(string processId)
     {
         lock (_gate)
         {
-            return _processes[processId];
+            return _processes.TryGetValue(processId, out var process)
+                ? process
+                : throw new InvalidOperationException($"Unknown external decoder process '{processId}'.");
         }
     }
 
@@ -117,21 +596,44 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
         ProcessStateChanged?.Invoke(this, snapshot);
     }
 
-    private void AddDiagnostic(string processId, string scenario)
+    private void PersistSettings(string processId, string executablePath, string arguments, bool autoStart)
+    {
+        if (_settingsStore is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            var current = _settingsStore.GetSettings();
+            var others = (current.ExternalDecoders ?? []).Where(entry => !string.Equals(entry.ProcessId, processId, StringComparison.OrdinalIgnoreCase));
+            _settingsStore.UpdateSettings(current with
+            {
+                ExternalDecoders = [.. others, new ExternalDecoderSettings(processId, executablePath, arguments, autoStart)],
+            });
+        }
+    }
+
+    private void AddScenarioDiagnostic(string processId, string scenario)
     {
         var (severity, code, message) = scenario switch
         {
-            "start" => ("Info", "EXTERNAL_DECODER_STARTED", $"External decoder {processId} startup validation succeeded."),
-            "crash" => ("Warning", "EXTERNAL_DECODER_CRASH", $"External decoder {processId} exited unexpectedly and is eligible for restart."),
-            "timeout" => ("Warning", "EXTERNAL_DECODER_TIMEOUT", $"External decoder {processId} produced no output before timeout."),
-            "malformed-output" => ("Warning", "EXTERNAL_DECODER_MALFORMED_OUTPUT", $"External decoder {processId} emitted malformed output."),
-            "restart-limit" => ("Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"External decoder {processId} reached its restart limit."),
-            _ => ("Info", "EXTERNAL_DECODER_EVENT", $"External decoder {processId} event: {scenario}.")
+            "start" => ("Info", "EXTERNAL_DECODER_STARTED", $"Simulated: external decoder {processId} startup validation succeeded."),
+            "crash" => ("Warning", "EXTERNAL_DECODER_CRASH", $"Simulated: external decoder {processId} exited unexpectedly and is eligible for restart."),
+            "timeout" => ("Warning", "EXTERNAL_DECODER_TIMEOUT", $"Simulated: external decoder {processId} produced no output before timeout."),
+            "malformed-output" => ("Warning", "EXTERNAL_DECODER_MALFORMED_OUTPUT", $"Simulated: external decoder {processId} emitted malformed output."),
+            "restart-limit" => ("Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"Simulated: external decoder {processId} reached its restart limit."),
+            _ => ("Info", "EXTERNAL_DECODER_EVENT", $"Simulated: external decoder {processId} event: {scenario}.")
         };
 
+        AddDiagnostic(processId, severity, code, message);
+    }
+
+    private void AddDiagnostic(string processId, string severity, string code, string message)
+    {
         var diagnostic = new ExternalDecoderDiagnostic(
             $"external-decoder-diagnostic-{Interlocked.Increment(ref _diagnosticSequence)}",
-            clock.UtcNow,
+            _clock.UtcNow,
             processId,
             severity,
             code,
@@ -148,5 +650,54 @@ public sealed class ExternalDecoderProcessManager(IClock clock) : IExternalDecod
         }
 
         DiagnosticReceived?.Invoke(this, diagnostic);
+    }
+
+    private sealed class RunningDecoder(string executablePath, string arguments)
+    {
+        public string ExecutablePath { get; } = executablePath;
+
+        public string Arguments { get; } = arguments;
+
+        public CancellationTokenSource Cancellation { get; } = new();
+
+        public Task Supervisor { get; set; } = Task.CompletedTask;
+
+        public Process? Process { get; set; }
+
+        public void Kill()
+        {
+            try
+            {
+                if (Process is { HasExited: false } process)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
+            {
+                // Already exited, or never started.
+            }
+        }
+    }
+
+    private sealed class OutputState(ExternalDecoderImportMapper mapper, ImportSourceDefinition source)
+    {
+        public ExternalDecoderImportMapper Mapper { get; } = mapper;
+
+        public ImportSourceDefinition Source { get; } = source;
+
+        public volatile bool Dirty;
+
+        public string? Version { get; set; }
+
+        public long LinesRead { get; set; }
+
+        public long MessagesPublished { get; set; }
+
+        public long FramesWithoutMessages { get; set; }
+
+        public long MalformedLines { get; set; }
+
+        public DateTimeOffset? LastOutputAtUtc { get; set; }
     }
 }

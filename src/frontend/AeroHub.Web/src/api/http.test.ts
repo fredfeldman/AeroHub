@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiPath, getJson, requireJson, send } from './http.ts'
+import { apiPath, failureMessage, getJson, requireJson, send } from './http.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -50,5 +50,16 @@ describe('send', () => {
     const fetchMock = stubFetch(200, {})
     await send('/api/feeders/x/stop')
     expect(fetchMock).toHaveBeenCalledWith('/api/feeders/x/stop', { method: 'POST' })
+  })
+})
+
+describe('failureMessage', () => {
+  it('prefers the problem detail the backend sent', async () => {
+    const response = new Response(JSON.stringify({ title: 'x', status: 400, detail: 'dumphfdl was not found on PATH.' }), { status: 400 })
+    expect(await failureMessage(response, 'Start failed')).toBe('dumphfdl was not found on PATH.')
+  })
+
+  it('falls back to the status when the body has no detail', async () => {
+    expect(await failureMessage(new Response('oops', { status: 502 }), 'Start failed')).toBe('Start failed with 502')
   })
 })

@@ -1,0 +1,206 @@
+using AeroHub.Contracts;
+using AeroHub.Core;
+using AeroHub.Decoders.Acars;
+using AeroHub.Infrastructure;
+using AeroHub.Infrastructure.ExternalDecoders;
+
+namespace AeroHub.Api.Tests;
+
+public class DumpDecoderJsonAdapterTests
+{
+    // Shapes follow dumphfdl 1.4 / dumpvdl2 2.x `--output decoded:json` output.
+    public const string HfdlAcarsFrame = """{"hfdl":{"app":{"name":"dumphfdl","ver":"1.4.1"},"station":"KDFW-HF","t":{"sec":1788796800,"usec":250000},"freq":8942000,"bit_rate":1800,"sig_level":-28.4,"noise_level":-45.1,"slot":"S","lpdu":{"err":false,"src":{"type":"Aircraft","id":12,"ac_info":{"icao":"A1B2C3"}},"dst":{"type":"Ground station","id":2,"name":"San Francisco, California"},"type":{"id":13,"name":"Unnumbered data"},"hfnpdu":{"err":false,"type":{"id":255,"name":"Enveloped data"},"acars":{"err":false,"crc_ok":true,"more":false,"reg":".N800HF","mode":"2","label":"H1","blk_id":"5","ack":"!","flight":"UA0123","msg_num":"D01","msg_num_seq":"A","msg_text":"#DFB REQUEST WX KSFO"}}}}}""";
+
+    public const string HfdlSquitter = """{"hfdl":{"app":{"name":"dumphfdl","ver":"1.4.1"},"t":{"sec":1788796801,"usec":0},"freq":8942000,"spdu":{"err":false,"src":{"type":"Ground station","id":2,"name":"San Francisco, California"}}}}""";
+
+    public const string Vdl2AcarsFrame = """{"vdl2":{"app":{"name":"dumpvdl2","ver":"2.3.0"},"t":{"sec":1788796802,"usec":0},"freq":136975000,"idx":0,"sig_level":-21.3,"noise_level":-47.9,"avlc":{"src":{"addr":"AB12CD","type":"Aircraft","status":"Airborne"},"dst":{"addr":"10916D","type":"Ground station"},"cr":"Command","frame_type":"I","acars":{"err":false,"crc_ok":true,"more":false,"reg":"","mode":"2","label":"2L","blk_id":"3","ack":"!","flight":"DL0456","msg_num":"M12","msg_text":"POS OUT 1450Z OFF 1503Z"}}}}""";
+
+    [Fact]
+    public void Hfdl_acars_frames_become_records()
+    {
+        var line = DumpDecoderJsonAdapter.Convert(HfdlAcarsFrame);
+
+        Assert.Equal(DumpDecoderLineKind.Message, line.Kind);
+        Assert.Equal("1.4.1", line.Version);
+        var record = line.Record!;
+        Assert.Equal("H1 #DFB REQUEST WX KSFO", record.Payload);
+        Assert.Equal("HFDL", record.Transport);
+        Assert.Equal("dumphfdl", record.SourceApp);
+        Assert.Equal(8.942, record.FrequencyMHz);
+        Assert.Equal("N800HF", record.AircraftIdentifier);
+        Assert.Equal("KDFW-HF", record.Station);
+        Assert.Equal("air-to-ground", record.Direction);
+        Assert.True(record.IsValid);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1788796800).AddMilliseconds(250), record.OriginalTimestampUtc);
+    }
+
+    [Fact]
+    public void Vdl2_frames_without_a_registration_use_the_aircraft_address()
+    {
+        var record = DumpDecoderJsonAdapter.Convert(Vdl2AcarsFrame).Record!;
+
+        Assert.Equal("2L POS OUT 1450Z OFF 1503Z", record.Payload);
+        Assert.Equal("VDL2", record.Transport);
+        Assert.Equal(136.975, record.FrequencyMHz);
+        Assert.Equal("AB12CD", record.AircraftIdentifier);
+    }
+
+    [Fact]
+    public void Frames_without_acars_and_noise_are_told_apart()
+    {
+        Assert.Equal(DumpDecoderLineKind.NoMessage, DumpDecoderJsonAdapter.Convert(HfdlSquitter).Kind);
+        Assert.Equal(DumpDecoderLineKind.Malformed, DumpDecoderJsonAdapter.Convert("Found 1 device(s):").Kind);
+        Assert.Equal(DumpDecoderLineKind.Malformed, DumpDecoderJsonAdapter.Convert("""{"adsb":{}}""").Kind);
+    }
+
+    [Fact]
+    public void Crc_failures_are_marked_invalid()
+    {
+        var record = DumpDecoderJsonAdapter.Convert(Vdl2AcarsFrame.Replace("\"crc_ok\":true", "\"crc_ok\":false")).Record!;
+
+        Assert.False(record.IsValid);
+    }
+}
+
+public sealed class ExternalDecoderProcessTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "aerohub-decoder-tests", Guid.NewGuid().ToString("N"));
+
+    public ExternalDecoderProcessTests()
+    {
+        Directory.CreateDirectory(_directory);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task A_launched_decoder_publishes_its_acars_frames_and_stops_on_request()
+    {
+        File.WriteAllLines(Path.Combine(_directory, "frames.ndjson"), [DumpDecoderJsonAdapterTests.HfdlAcarsFrame, DumpDecoderJsonAdapterTests.HfdlSquitter, "not json"]);
+        var executable = WriteFakeDecoder("dumphfdl", keepRunning: true);
+        var bus = new InMemoryMessageBus();
+        using var manager = CreateManager(bus);
+
+        await manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(executable, "--station-id KDFW-HF"));
+        await WaitUntil(() => manager.GetProcesses().Single(process => process.Id == "dumphfdl").LinesRead == 3 && bus.GetRecent(5).Count == 1);
+
+        var message = Assert.Single(bus.GetRecent(5));
+        Assert.Equal("N800HF", message.AircraftIdentifier);
+        Assert.Contains("for N800HF", message.Summary);
+        Assert.Equal(IngestionPath.ExternalProcess, message.Provenance.Path);
+        Assert.Equal("dumphfdl:stdout:1", message.Provenance.RawReference);
+        var running = manager.GetProcesses().Single(process => process.Id == "dumphfdl");
+        Assert.Equal(SourceState.Online, running.State);
+        Assert.Equal("dumphfdl 1.4.1", running.DetectedVersion);
+        var diagnostics = manager.GetDiagnostics(50);
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "EXTERNAL_DECODER_MALFORMED_OUTPUT");
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "EXTERNAL_DECODER_STDERR"
+            && diagnostic.Message.Contains("--station-id KDFW-HF") && diagnostic.Message.Contains(ExternalDecoderProcessManager.JsonOutputArgument));
+
+        var stopped = await manager.StopAsync("dumphfdl");
+
+        Assert.Equal(SourceState.Offline, stopped.State);
+        Assert.Null(stopped.ProcessId);
+    }
+
+    [Fact]
+    public async Task A_decoder_that_keeps_exiting_fails_after_its_restart_limit()
+    {
+        var executable = WriteFakeDecoder("dumpvdl2", keepRunning: false);
+        using var manager = CreateManager(new InMemoryMessageBus());
+
+        await manager.StartAsync("dumpvdl2", new ExternalDecoderStartRequest(executable, string.Empty));
+        await WaitUntil(() => manager.GetProcesses().Single(process => process.Id == "dumpvdl2").State == SourceState.Failed);
+
+        var failed = manager.GetProcesses().Single(process => process.Id == "dumpvdl2");
+        Assert.Equal(3, failed.RestartCount);
+        Assert.Contains("exited with code 3", failed.LastError);
+        Assert.Equal(3, manager.GetDiagnostics(50).Count(diagnostic => diagnostic.Code == "EXTERNAL_DECODER_CRASH"));
+        Assert.Contains(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_RESTART_LIMIT");
+    }
+
+    [Fact]
+    public async Task Only_the_named_decoder_executable_can_be_launched()
+    {
+        using var manager = CreateManager(new InMemoryMessageBus());
+        var other = Path.Combine(_directory, OperatingSystem.IsWindows() ? "calc.exe" : "calc");
+        File.WriteAllText(other, string.Empty);
+
+        var wrongName = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(other)));
+        var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(Path.Combine(_directory, "dumphfdl.exe"))));
+        var notLaunchable = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.StartAsync("dump1090", new ExternalDecoderStartRequest()));
+
+        Assert.Contains("must be named dumphfdl", wrongName.Message);
+        Assert.Contains("does not exist", missing.Message);
+        Assert.Contains("not launched by AeroHub", notLaunchable.Message);
+    }
+
+    private static ExternalDecoderProcessManager CreateManager(IMessageBus bus)
+    {
+        var clock = new SystemClock();
+        return new ExternalDecoderProcessManager(clock, bus, new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new MessageSequence())
+        {
+            RestartDelay = TimeSpan.FromMilliseconds(20),
+        };
+    }
+
+    /// <summary>
+    /// Writes a stand-in decoder: it prints its arguments to stderr, replays frames.ndjson to
+    /// stdout, then either stays alive (like a real decoder) or exits with code 3.
+    /// </summary>
+    private string WriteFakeDecoder(string name, bool keepRunning)
+    {
+        var frames = Path.Combine(_directory, "frames.ndjson");
+
+        if (OperatingSystem.IsWindows())
+        {
+            var path = Path.Combine(_directory, $"{name}.cmd");
+            File.WriteAllLines(path,
+            [
+                "@echo off",
+                "echo args: %* 1>&2",
+                $"if exist \"{frames}\" type \"{frames}\"",
+                keepRunning ? "ping -n 60 127.0.0.1 >nul" : "exit /b 3",
+            ]);
+            return path;
+        }
+
+        var script = Path.Combine(_directory, name);
+        File.WriteAllLines(script,
+        [
+            "#!/bin/sh",
+            "echo \"args: $*\" 1>&2",
+            $"[ -f '{frames}' ] && cat '{frames}'",
+            keepRunning ? "sleep 60" : "exit 3",
+        ]);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return script;
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("Condition was not met within 15 seconds.");
+            }
+
+            await Task.Delay(25);
+        }
+    }
+}

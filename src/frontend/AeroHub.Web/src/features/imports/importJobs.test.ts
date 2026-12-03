@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLiveStores } from '../../realtime/liveStores.ts'
-import { externalDecoderImportJob, IMPORT_JOBS, runImport } from './importJobs.ts'
+import { externalDecoderImportJob, IMPORT_JOBS, MAXIMUM_UPLOAD_BYTES, runImport } from './importJobs.ts'
 
-function stubFetch(handler: (url: string) => Response) {
+function stubFetch(handler: (url: string, init?: RequestInit) => Response) {
   const calls: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push(url)
-    return handler(url)
+    return handler(url, init)
   }))
   return calls
 }
@@ -53,5 +53,37 @@ describe('runImport', () => {
     await runImport(live, externalDecoderImportJob('sample-dumpvdl2-json', 'dumpvdl2'))
 
     expect(live.importStatus.get().external).toBe('dumpvdl2: 1 accepted / 0 quarantined')
+  })
+
+  it('uploads a chosen file as the request body and reports it the same way', async () => {
+    const live = createLiveStores()
+    const file = new File(['{}\n'], 'my tracks.ndjson')
+    let body: unknown
+    const calls = stubFetch((url, init) => {
+      if (url.includes('/upload')) {
+        body = init?.body
+        return json({ acceptedRecords: 4, rejectedRecords: 1 })
+      }
+
+      return json([])
+    })
+
+    await runImport(live, IMPORT_JOBS.adsb, file)
+
+    expect(calls[0]).toBe('/api/imports/local-adsb-readsb-json/upload?fileName=my%20tracks.ndjson')
+    expect(body).toBe(file)
+    expect(live.importStatus.get().adsb).toBe('4 tracks / 1 quarantined')
+  })
+
+  it('refuses a file over the upload limit without sending it', async () => {
+    const live = createLiveStores()
+    const calls = stubFetch(() => json({}))
+    const file = new File(['x'], 'huge.ndjson')
+    Object.defineProperty(file, 'size', { value: MAXIMUM_UPLOAD_BYTES + 1 })
+
+    await runImport(live, IMPORT_JOBS.acars, file)
+
+    expect(calls).toHaveLength(0)
+    expect(live.importStatus.get().acars).toBe('huge.ndjson is larger than the 64 MB import limit')
   })
 })

@@ -22,12 +22,24 @@ public sealed record FeederSettings(
     string StationId,
     bool AutoStart = false);
 
+/// <summary>
+/// How to launch an external decoder (dumphfdl, dumpvdl2). Arguments are the decoder's own
+/// device and frequency options; AeroHub adds its JSON output option itself.
+/// </summary>
+public sealed record ExternalDecoderSettings(
+    string ProcessId,
+    string ExecutablePath,
+    string Arguments,
+    bool AutoStart = false);
+
 public sealed record HardwareSourceSettings(
     string SourceId,
     double? FrequencyMHz,
     double? SampleRateHz,
     double? GainDb,
-    bool AgcEnabled);
+    bool AgcEnabled,
+    string? Host = null,
+    int? Port = null);
 
 public sealed record LocalFrequencyProfileSetting(
     string Id,
@@ -42,16 +54,16 @@ public sealed record DecoderSettings(
     IReadOnlyList<HardwareSourceSettings> HardwareSources,
     IReadOnlyList<LocalFrequencyProfileSetting> FrequencyProfiles,
     int StaleTrackTimeoutMinutes = 15,
-    string MinimumConfidenceFilter = "Unknown")
+    string MinimumConfidenceFilter = "Unknown",
+    IReadOnlyList<ExternalDecoderSettings>? ExternalDecoders = null)
 {
     public DecoderSettings() : this(
         Wefax: new WefaxDecoderSettings(),
         Dump1090: new Dump1090Settings(),
         Feeders:
         [
-            new FeederSettings("flightaware-beast-outbound", "feed.flightaware.com", 30005, "KDFW-FA-1", false),
-            new FeederSettings("flightaware-basestation-outbound", "feed.flightaware.com", 30003, "KDFW-FA-1", false),
-            new FeederSettings("flightaware-local-beast-server", "0.0.0.0", 30005, "KDFW-LOCAL-1", false)
+            new FeederSettings("sbs-server", "127.0.0.1", 30003, "AEROHUB", false),
+            new FeederSettings("sbs-outbound", "127.0.0.1", 30008, "AEROHUB", false)
         ],
         HardwareSources:
         [

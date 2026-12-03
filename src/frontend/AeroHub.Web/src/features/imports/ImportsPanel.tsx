@@ -1,6 +1,7 @@
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
 import { ExternalDecoderSection } from './ExternalDecoderSection.tsx'
+import { ImportFileForm } from './ImportFileForm.tsx'
 import { ImportDiagnostics } from './ImportDiagnostics.tsx'
 import { externalDecoderImportJob, IMPORT_JOBS, runImport, useImportStatus, type ImportJob } from './importJobs.ts'
 
@@ -47,6 +48,7 @@ export function ImportsPanel() {
         </button>
       </div>
       <p className="panel-copy status-line">{externalStatus}</p>
+      <ImportFileForm />
       <ul className="status-list">
         {imports.map((importSource) => (
           <li key={importSource.id}>

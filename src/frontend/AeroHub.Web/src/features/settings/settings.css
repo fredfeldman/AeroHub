@@ -1,5 +1,6 @@
 .settings-panel {
-  grid-column: span 12;
+  /* Full width of the overview grid. "span 12" made a 2-column grid grow 12 implicit columns. */
+  grid-column: 1 / -1;
 }
 
 .settings-grid {

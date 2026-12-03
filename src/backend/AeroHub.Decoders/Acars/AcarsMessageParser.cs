@@ -28,13 +28,13 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
         if (label is null)
         {
             warnings.Add(new AviationWarning("ACARS_MISSING_LABEL", "Payload does not start with a valid two-character ACARS label.", "Warning"));
-            return CreateMessage(input, null, null, null, "Unknown", ExtractAircraftIdentifier(tokens), ParserConfidence.Unknown, "ACARS message with missing label", rawPayload, trimmedPayload, warnings);
+            return CreateMessage(input, null, null, null, "Unknown", ExtractAircraftIdentifier(tokens) ?? input.KnownAircraftIdentifier, ParserConfidence.Unknown, "ACARS message with missing label", rawPayload, trimmedPayload, warnings);
         }
 
         var secondToken = tokens.Skip(1).FirstOrDefault();
         var sublabel = IsSublabel(secondToken) ? secondToken : null;
         var preamble = IsPreamble(secondToken) ? secondToken : null;
-        var aircraftIdentifier = ExtractAircraftIdentifier(tokens);
+        var aircraftIdentifier = ExtractAircraftIdentifier(tokens) ?? input.KnownAircraftIdentifier;
         var profile = Classify(label, sublabel, preamble);
 
         if (profile.Warning is not null)

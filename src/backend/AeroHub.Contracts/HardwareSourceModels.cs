@@ -35,7 +35,10 @@ public sealed record HardwareSourceSnapshot(
     string? OwnerDecoderId,
     HardwareSourceCapabilities Capabilities,
     HardwareSourceMetrics Metrics,
-    string? LastError);
+    string? LastError,
+    // Where a network source connects (rtl_tcp: host:port) and what the device reported.
+    string? Endpoint = null,
+    string? DeviceInfo = null);
 
 public sealed record HardwareSourceDiagnostic(
     string Id,
@@ -51,7 +54,12 @@ public sealed record HardwareSourceStartRequest(
     double SampleRateHz,
     double BandwidthHz,
     double? FrequencyMHz,
-    bool RequiresExclusiveOwnership);
+    bool RequiresExclusiveOwnership,
+    // rtl_tcp only: the server to connect to (defaults 127.0.0.1:1234) and a manual gain;
+    // no gain means the tuner's automatic gain.
+    string? Host = null,
+    int? Port = null,
+    double? GainDb = null);
 
 public sealed record HardwareSourceSimulationResult(
     string SourceId,

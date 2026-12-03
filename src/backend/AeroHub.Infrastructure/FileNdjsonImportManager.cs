@@ -8,7 +8,7 @@ using AeroHub.Infrastructure.Imports;
 namespace AeroHub.Infrastructure;
 
 /// <summary>
-/// Runs the bundled NDJSON sample imports. Every import shares one pipeline (read lines,
+/// Runs NDJSON imports, from the bundled samples or from a file the operator uploads. Every import shares one pipeline (read lines,
 /// enforce the size limit, deserialize, count, record diagnostics, publish state); what a
 /// record turns into is up to the domain's <see cref="IImportRecordMapper{TRecord}"/>.
 /// </summary>
@@ -86,14 +86,57 @@ public sealed class FileNdjsonImportManager(
         }
     }
 
-    public async Task<ImportReplayResult> StartImportAsync(string importId, CancellationToken cancellationToken = default)
+    public Task<ImportReplayResult> StartImportAsync(string importId, CancellationToken cancellationToken = default)
     {
-        if (!Sources.TryGetValue(importId, out var source))
+        var source = GetSource(importId);
+
+        return RunGuardedAsync(source, async () =>
         {
-            throw new InvalidOperationException($"Unknown import source '{importId}'.");
+            var fixturePath = FindFixturePath(source.Domain, source.FileName);
+            using var reader = new StreamReader(fixturePath);
+            return await RunImportAsync(source, reader, source.RelativePath, cancellationToken);
+        });
+    }
+
+    public Task<ImportReplayResult> ImportFileAsync(string importId, Stream content, string fileName, CancellationToken cancellationToken = default)
+    {
+        var source = GetSource(importId);
+        var origin = $"upload:{DescribeUploadName(fileName)}";
+
+        return RunGuardedAsync(source, async () =>
+        {
+            using var reader = new StreamReader(content, leaveOpen: true);
+            return await RunImportAsync(source, reader, origin, cancellationToken);
+        });
+    }
+
+    /// <summary>
+    /// Keeps only a short, printable file name for provenance: the browser sends whatever the
+    /// operator's file was called, and it ends up in diagnostics and stored records.
+    /// </summary>
+    public static string DescribeUploadName(string? fileName)
+    {
+        var name = Path.GetFileName(fileName ?? string.Empty);
+        name = new string(name.Where(character => !char.IsControl(character)).ToArray()).Trim();
+
+        if (name.Length == 0)
+        {
+            return "file";
         }
 
-        importId = source.Id;
+        return name.Length <= 120 ? name : name[..120];
+    }
+
+    private static ImportSourceDefinition GetSource(string importId)
+    {
+        return Sources.TryGetValue(importId, out var source)
+            ? source
+            : throw new InvalidOperationException($"Unknown import source '{importId}'.");
+    }
+
+    private async Task<ImportReplayResult> RunGuardedAsync(ImportSourceDefinition source, Func<Task<ImportReplayResult>> run)
+    {
+        var importId = source.Id;
 
         lock (_gate)
         {
@@ -105,7 +148,7 @@ public sealed class FileNdjsonImportManager(
 
         try
         {
-            return await RunImportAsync(source, cancellationToken);
+            return await run();
         }
         catch (OperationCanceledException)
         {
@@ -129,21 +172,23 @@ public sealed class FileNdjsonImportManager(
         }
     }
 
-    private Task<ImportReplayResult> RunImportAsync(ImportSourceDefinition source, CancellationToken cancellationToken)
+    private Task<ImportReplayResult> RunImportAsync(ImportSourceDefinition source, TextReader reader, string origin, CancellationToken cancellationToken)
     {
         // A new mapper per run, so per-run state such as duplicate detection starts empty.
         return source.Id switch
         {
-            AcarsImportId => RunNdjsonImportAsync(source, new AcarsImportMapper(messageBus, clock, acarsMessageParser, _messageSequence), cancellationToken),
-            AdsbImportId => RunNdjsonImportAsync(source, new AdsbImportMapper(clock, aircraftTrackStore, aircraftRegistryLookup), cancellationToken),
-            RemoteIdImportId => RunNdjsonImportAsync(source, new RemoteIdImportMapper(clock, aircraftTrackStore, remoteIdObservationStore), cancellationToken),
+            AcarsImportId => RunNdjsonImportAsync(source, reader, origin, new AcarsImportMapper(messageBus, clock, acarsMessageParser, _messageSequence), cancellationToken),
+            AdsbImportId => RunNdjsonImportAsync(source, reader, origin, new AdsbImportMapper(clock, aircraftTrackStore, aircraftRegistryLookup), cancellationToken),
+            RemoteIdImportId => RunNdjsonImportAsync(source, reader, origin, new RemoteIdImportMapper(clock, aircraftTrackStore, remoteIdObservationStore), cancellationToken),
             RadioSondeImportId => RunNdjsonImportAsync(
                 source,
+                reader,
+                origin,
                 new RadioSondeImportMapper(clock, sondeTrackStore ?? throw new InvalidOperationException("Radiosonde import requires a sonde track store.")),
                 cancellationToken),
-            DumpHfdlImportId => RunNdjsonImportAsync(source, CreateExternalDecoderMapper("dumphfdl"), cancellationToken),
-            DumpVdl2ImportId => RunNdjsonImportAsync(source, CreateExternalDecoderMapper("dumpvdl2"), cancellationToken),
-            SatcomImportId => RunNdjsonImportAsync(source, CreateExternalDecoderMapper("satcom-import"), cancellationToken),
+            DumpHfdlImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumphfdl"), cancellationToken),
+            DumpVdl2ImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumpvdl2"), cancellationToken),
+            SatcomImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("satcom-import"), cancellationToken),
             _ => throw new InvalidOperationException($"Unknown import source '{source.Id}'.")
         };
     }
@@ -155,6 +200,8 @@ public sealed class FileNdjsonImportManager(
 
     private async Task<ImportReplayResult> RunNdjsonImportAsync<TRecord>(
         ImportSourceDefinition source,
+        TextReader reader,
+        string origin,
         IImportRecordMapper<TRecord> mapper,
         CancellationToken cancellationToken)
     {
@@ -164,19 +211,17 @@ public sealed class FileNdjsonImportManager(
         var accepted = 0;
         var rejected = 0;
         var lineNumber = 0;
-        var fixturePath = FindFixturePath(source.Domain, source.FileName);
 
-        foreach (var line in await File.ReadAllLinesAsync(fixturePath, cancellationToken))
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             lineNumber++;
-            cancellationToken.ThrowIfCancellationRequested();
 
             if (string.IsNullOrWhiteSpace(line))
             {
                 continue;
             }
 
-            var context = new ImportRecordContext(source, lineNumber);
+            var context = new ImportRecordContext(source, origin, lineNumber);
             var outcome = line.Length > ImportRules.MaximumRecordBytes
                 ? ImportOutcome.Reject("IMPORT_RECORD_OVERSIZED", $"{mapper.RecordLabel} exceeded the maximum size and was quarantined.")
                 : await DeserializeAndMapAsync(line, mapper, context, cancellationToken);

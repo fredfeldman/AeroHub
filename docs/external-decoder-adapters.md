@@ -11,9 +11,22 @@ Sprint 7 adds starter adapter paths for mature external decoders. These paths pr
 
 ACARS payloads route through `AcarsMessageParser`. ADS-C and CPDLC payloads are preserved as normalized placeholder messages with an `EXTERNAL_PAYLOAD_PLACEHOLDER` warning until structured application parsers are implemented.
 
-## Process Supervision Skeleton
+## Launched Decoders
 
-Sprint 7 does not launch real external binaries yet. It adds supervised process state and failure simulation for the expected tools:
+`dumphfdl` and `dumpvdl2` run as real child processes (`ExternalDecoderProcessManager`):
+
+- The executable is a name looked up on PATH or a full path, and its file name must match the decoder ID, so the endpoint can't launch an arbitrary program.
+- The operator supplies the decoder's own arguments (device and frequencies). AeroHub appends `--output decoded:json:file:path=-`.
+- Each stdout line goes through `DumpDecoderJsonAdapter`, which finds the libacars `acars` object (`hfdl.lpdu.hfnpdu.acars` or `vdl2.avlc.acars`). Its label and text become the payload, `reg` (or the aircraft's ICAO/AVLC address) the aircraft, `freq` the frequency and `t` the timestamp. `err` or a failed `crc_ok` marks the record invalid.
+- The record then goes through `ExternalDecoderImportMapper`, as the sample imports do, with a bounded duplicate window of the last 500 payloads and raw references `{processId}:stdout:{line}`.
+- Frames with no ACARS (squitters, link management) are counted, not published. Non-JSON output is reported on the 1st, 10th, 100th... line.
+- The first 20 stderr lines become `EXTERNAL_DECODER_STDERR` diagnostics, and the last one is quoted when the process exits.
+- A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; a run of a minute or more resets the count.
+- Executable, arguments and whether it was running are saved in settings (`externalDecoders`), so a running decoder starts again with AeroHub.
+
+## Process Supervision
+
+Process state is tracked for:
 
 - `dumphfdl`
 - `dumpvdl2`
@@ -31,7 +44,7 @@ Process snapshots preserve:
 
 ## Simulated Failure Scenarios
 
-The API supports simulated process states so the UI and tests can validate diagnostics before real process hosting is added.
+The API still supports simulated process states, for `dump1090` (which AeroHub connects to over the network rather than launching) and for decoders that aren't running, so the UI and tests can exercise diagnostics without the binaries installed.
 
 - `start`: startup/version validation succeeds.
 - `crash`: process exits unexpectedly and remains eligible for restart.

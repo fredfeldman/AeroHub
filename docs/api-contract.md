@@ -13,6 +13,7 @@ This document is the editable contract sketch for Sprint 0. Sprint 1 and Sprint 
 This list matches `src/backend/AeroHub.Api/Program.cs`. Interactive docs are at `/swagger` when the API runs in Development.
 All state-changing requests (anything other than GET/HEAD/OPTIONS) must come from a loopback origin; see `LocalOriginPolicy`.
 Unknown `/api/*` routes return 404 rather than the SPA.
+Requests a manager refuses (unknown ID, an import already running, a decoder missing from PATH, a port in use) return 400 with a problem body whose `detail` is the operator-readable reason.
 
 ### Health and diagnostics
 
@@ -40,21 +41,26 @@ Unknown `/api/*` routes return 404 rather than the SPA.
 
 - `GET /api/imports`: decoded-data import sources and their state.
 - `GET /api/imports/diagnostics?limit=50`: import diagnostics.
-- `POST /api/imports/{importId}/start`: run an import (for example `local-remote-id-json`).
+- `POST /api/imports/{importId}/start`: run an import over its bundled sample (for example `local-remote-id-json`).
+- `POST /api/imports/{importId}/upload?fileName=capture.ndjson`: run the same import over an operator-chosen file. The request body is the raw NDJSON (one JSON record per line, up to 64 MB); `fileName` is used only for provenance (`upload:{fileName}:{line}`). Returns `ImportReplayResult`.
 - `GET /api/imports/dump1090/status`, `GET /api/imports/dump1090/diagnostics?limit=50`
 - `POST /api/imports/dump1090/connect` (body: `Dump1090ConnectionRequest`), `POST /api/imports/dump1090/disconnect`
 
 ### Feeders
 
 - `GET /api/feeders`, `GET /api/feeders/diagnostics`
-- `POST /api/feeders/start`, `POST /api/feeders/{feederId}/stop`, `POST /api/feeders/{feederId}/test`
+- `POST /api/feeders/start` (body: `FeederStartRequest` with `feederId`, optional `host`, `port`), `POST /api/feeders/{feederId}/stop`
+- `POST /api/feeders/{feederId}/test`: send every aircraft updated in the last minute right away (400 if the feeder is stopped or there are none).
+
+Feeders share live aircraft as BaseStation (SBS-1) lines: `sbs-server` listens (default `127.0.0.1:30003`) for SBS readers, and `sbs-outbound` pushes to a receiver's SBS input (default `127.0.0.1:30008`), reconnecting with backoff. The two Beast feeders are listed with `isAvailable: false` and an `unavailableReason`: Beast needs raw Mode S frames, and AeroHub only receives decoded tracks.
 
 ### External decoders and hardware sources
 
 - `GET /api/external-decoders`, `GET /api/external-decoders/diagnostics?limit=50`
-- `POST /api/external-decoders/{processId}/simulate/{scenario}`
+- `POST /api/external-decoders/{processId}/start` (body: `ExternalDecoderStartRequest` with optional `executablePath`, `arguments`), `POST /api/external-decoders/{processId}/stop`: launch or stop `dumphfdl` / `dumpvdl2`. AeroHub appends `--output decoded:json:file:path=-` and reads the JSON frames from stdout.
+- `POST /api/external-decoders/{processId}/simulate/{scenario}`: refused while the decoder is running.
 - `GET /api/hardware-sources`, `GET /api/hardware-sources/diagnostics`
-- `POST /api/hardware-sources/start`, `POST /api/hardware-sources/{sourceId}/stop`
+- `POST /api/hardware-sources/start`, `POST /api/hardware-sources/{sourceId}/stop`. For `rtl-tcp-local` the request may add `host`, `port` (default `127.0.0.1:1234`) and `gainDb` (omit for automatic gain).
 - `POST /api/hardware-sources/{sourceId}/simulate/{scenario}`
 
 ### Replay, streams and WEFAX
@@ -183,7 +189,9 @@ ADS-B/readsb imports create aircraft track snapshots with:
 
 External decoder process snapshots include process ID, display name, executable name, state, detected version, restart count, restart limit, timestamps, and last error.
 
-External decoder diagnostics include diagnostic ID, timestamp, process ID, severity, code, and message. The starter API simulates start, crash, timeout, malformed-output, and restart-limit scenarios before real process hosting is added.
+External decoder diagnostics include diagnostic ID, timestamp, process ID, severity, code, and message.
+
+`dumphfdl` and `dumpvdl2` are launched as real processes (`canLaunch: true`). The executable is looked up on PATH unless a full path is given, and its file name must be the decoder's ID. Snapshots add `executablePath`, `arguments`, the OS `processId` while running, and `linesRead`, `messagesPublished`, `framesWithoutMessages` and `lastOutputAtUtc` (published about once a second). ACARS carried in HFDL or VDL2 frames becomes normalized messages with provenance path `ExternalProcess` and raw reference `{processId}:stdout:{line}`. A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; one that ran for a minute before exiting gets a fresh set of restarts. Settings keep each decoder's executable, arguments and whether to start it with AeroHub. The scenario simulation remains for `dump1090` and for decoders that aren't running.
 
 ## Sprint 8 Datalink and SATCOM Details
 
@@ -210,5 +218,7 @@ Retention applies day-based policies for messages, tracks, and import diagnostic
 Hardware source snapshots expose adapter name, input kind, owner decoder, capabilities, metrics, and last error.
 
 Capabilities include sample-rate range, maximum bandwidth, frequency range, gain controls, exclusive-ownership requirement, stream framing, and tune-command acknowledgement behavior.
+
+`rtl-tcp-local` is a real rtl_tcp client. It connects, requires the 12-byte `RTL0` greeting (reported as `deviceInfo`, for example `R820T, 29 gain steps`), and sends sample rate, frequency, gain mode and gain commands. It then reads the IQ stream in 16 KiB buffers, reporting `buffersReceived`, `signalLevelDbfs` and `isClipping` (more than 1% of samples at full scale) about once a second. If the server drops or stalls for 5 seconds it reconnects up to 5 times with growing delays, then marks the source `Failed`. `endpoint` shows the `host:port`. The IQ is measured but not yet fed to the spectrum display or decoders. The file/audio source is still simulated.
 
 Metrics include configured sample rate, bandwidth, tuned frequency, buffers received, dropped buffers, reconnect count, signal level, SNR, queue depth, clipping state, and last buffer timestamp.

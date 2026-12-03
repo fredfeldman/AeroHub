@@ -10,4 +10,17 @@ public sealed record ExternalDecoderProcessSnapshot(
     int RestartLimit,
     DateTimeOffset? LastStartedAtUtc,
     DateTimeOffset? LastStoppedAtUtc,
-    string? LastError);
+    string? LastError,
+    // True for decoders AeroHub can launch itself (dumphfdl, dumpvdl2).
+    bool CanLaunch = false,
+    string? ExecutablePath = null,
+    string? Arguments = null,
+    int? ProcessId = null,
+    long LinesRead = 0,
+    long MessagesPublished = 0,
+    long FramesWithoutMessages = 0,
+    DateTimeOffset? LastOutputAtUtc = null);
+
+public sealed record ExternalDecoderStartRequest(
+    string? ExecutablePath = null,
+    string? Arguments = null);

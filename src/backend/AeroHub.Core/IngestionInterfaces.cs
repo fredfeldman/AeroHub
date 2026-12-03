@@ -29,7 +29,14 @@ public interface IImportManager
 
     IReadOnlyList<ImportDiagnostic> GetDiagnostics(int limit);
 
+    /// <summary>Replays the bundled sample file for an import.</summary>
     Task<ImportReplayResult> StartImportAsync(string importId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs an import over NDJSON the operator supplied instead of the bundled sample. The
+    /// stream is read line by line; <paramref name="fileName"/> is used only for provenance.
+    /// </summary>
+    Task<ImportReplayResult> ImportFileAsync(string importId, Stream content, string fileName, CancellationToken cancellationToken = default);
 }
 
 public interface ISpectrumFrameProvider
@@ -111,6 +118,12 @@ public interface IExternalDecoderProcessManager
     IReadOnlyList<ExternalDecoderDiagnostic> GetDiagnostics(int limit);
 
     Task<ExternalDecoderSimulationResult> SimulateAsync(string processId, string scenario, CancellationToken cancellationToken = default);
+
+    /// <summary>Launches the decoder executable and feeds its JSON output into the message pipeline.</summary>
+    Task<ExternalDecoderProcessSnapshot> StartAsync(string processId, ExternalDecoderStartRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Stops a launched decoder; it is not restarted.</summary>
+    Task<ExternalDecoderProcessSnapshot> StopAsync(string processId, CancellationToken cancellationToken = default);
 }
 
 public interface IDump1090NetworkImportManager

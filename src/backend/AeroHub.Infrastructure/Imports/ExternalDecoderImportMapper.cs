@@ -15,9 +15,15 @@ public sealed class ExternalDecoderImportMapper(
     IAcarsMessageParser acarsMessageParser,
     IAircraftTrackStore aircraftTrackStore,
     IMessageSequence messageSequence,
-    string sourceApp) : IImportRecordMapper<ExternalDecoderRecord>
+    string sourceApp,
+    string adapterName = "FileNdjsonImportManager",
+    int? duplicateWindow = null) : IImportRecordMapper<ExternalDecoderRecord>
 {
+    // An import run remembers every payload; a decoder that runs for days remembers only the
+    // most recent ones (duplicateWindow), so memory stays bounded and a payload repeated
+    // hours later is a new message, not a duplicate.
     private readonly HashSet<string> _seenPayloads = new(StringComparer.Ordinal);
+    private readonly Queue<string> _payloadOrder = new();
 
     public string RecordLabel => "External decoder record";
 
@@ -33,7 +39,7 @@ public sealed class ExternalDecoderImportMapper(
             return ImportOutcome.Reject("IMPORT_LINK_VALIDATION_FAILED", "External decoder record reported failed link validation and was quarantined.");
         }
 
-        if (!_seenPayloads.Add(payload))
+        if (!RememberPayload(payload))
         {
             return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", "External decoder record duplicated an earlier payload and was quarantined.");
         }
@@ -47,7 +53,7 @@ public sealed class ExternalDecoderImportMapper(
             context.Source.Name,
             record.SourceApp ?? sourceApp,
             record.SourceFormat ?? context.Source.SourceFormat,
-            "FileNdjsonImportManager",
+            adapterName,
             "0.3.0",
             record.OriginalTimestampUtc,
             receivedAtUtc,
@@ -55,7 +61,15 @@ public sealed class ExternalDecoderImportMapper(
 
         var kind = record.Kind ?? AviationMessageKind.Acars;
         var message = kind == AviationMessageKind.Acars
-            ? acarsMessageParser.Parse(new AcarsParserInput(payload, sequence, receivedAtUtc, provenance, record.FrequencyMHz, record.Transport ?? domain.ToUpperInvariant()))
+            ? acarsMessageParser.Parse(new AcarsParserInput(
+                payload,
+                sequence,
+                receivedAtUtc,
+                provenance,
+                record.FrequencyMHz,
+                record.Transport ?? domain.ToUpperInvariant(),
+                // Decoders report the registration or address next to the payload.
+                string.IsNullOrWhiteSpace(record.AircraftIdentifier) ? null : record.AircraftIdentifier))
             : CreatePlaceholderMessage(sequence, receivedAtUtc, kind, payload, record, provenance, domain);
 
         if (kind == AviationMessageKind.AdsC)
@@ -65,6 +79,26 @@ public sealed class ExternalDecoderImportMapper(
 
         await messageBus.PublishAsync(message, cancellationToken);
         return ImportOutcome.Accept($"Imported {kind} record from {sourceApp}.");
+    }
+
+    private bool RememberPayload(string payload)
+    {
+        if (!_seenPayloads.Add(payload))
+        {
+            return false;
+        }
+
+        if (duplicateWindow is { } window)
+        {
+            _payloadOrder.Enqueue(payload);
+
+            while (_payloadOrder.Count > window)
+            {
+                _seenPayloads.Remove(_payloadOrder.Dequeue());
+            }
+        }
+
+        return true;
     }
 
     private static NormalizedAviationMessage CreatePlaceholderMessage(

@@ -1,0 +1,106 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using AeroHub.Contracts;
+
+namespace AeroHub.Infrastructure.Feeders;
+
+/// <summary>
+/// Formats aircraft tracks as BaseStation (SBS-1) lines, the CSV that dump1090 serves on port
+/// 30003. A track becomes up to three lines, as a receiver would send them: MSG,1
+/// (identification), MSG,3 (airborne position) and MSG,4 (velocity). Every line has the 22
+/// standard fields and ends in CRLF. Numbers and dates use the invariant culture, so a
+/// machine set to a comma-decimal locale still writes valid CSV.
+/// </summary>
+public static partial class SbsFormatter
+{
+    private const int FieldCount = 22;
+
+    /// <summary>
+    /// Lines for one track update, or none when the track isn't an ICAO-addressed aircraft
+    /// (Remote ID drones and sondes have no 24-bit address to report).
+    /// </summary>
+    public static IReadOnlyList<string> FormatTrack(AircraftTrackSnapshot track, DateTimeOffset loggedAtUtc)
+    {
+        var hex = track.AircraftIdentifier.Trim().ToUpperInvariant();
+
+        if (!IcaoAddress().IsMatch(hex))
+        {
+            return [];
+        }
+
+        var lines = new List<string>(3);
+        var generatedAtUtc = track.UpdatedAtUtc.ToUniversalTime();
+        loggedAtUtc = loggedAtUtc.ToUniversalTime();
+
+        if (!string.IsNullOrWhiteSpace(track.Callsign))
+        {
+            var fields = NewLine(1, hex, generatedAtUtc, loggedAtUtc);
+            fields[10] = Sanitize(track.Callsign.Trim());
+            lines.Add(Join(fields));
+        }
+
+        if (track.Latitude is { } latitude && track.Longitude is { } longitude)
+        {
+            var fields = NewLine(3, hex, generatedAtUtc, loggedAtUtc);
+            fields[11] = Number(track.AltitudeFeet, "0");
+            fields[14] = Number(latitude, "0.00000");
+            fields[15] = Number(longitude, "0.00000");
+            SetFlags(fields);
+            lines.Add(Join(fields));
+        }
+
+        if (track.GroundSpeedKnots is not null || track.TrackDegrees is not null)
+        {
+            var fields = NewLine(4, hex, generatedAtUtc, loggedAtUtc);
+            fields[12] = Number(track.GroundSpeedKnots, "0.#");
+            fields[13] = Number(track.TrackDegrees, "0.#");
+            SetFlags(fields);
+            lines.Add(Join(fields));
+        }
+
+        return lines;
+    }
+
+    private static string[] NewLine(int messageType, string hex, DateTimeOffset generatedAtUtc, DateTimeOffset loggedAtUtc)
+    {
+        var fields = new string[FieldCount];
+        Array.Fill(fields, string.Empty);
+        fields[0] = "MSG";
+        fields[1] = messageType.ToString(CultureInfo.InvariantCulture);
+        fields[2] = "1";
+        fields[3] = "1";
+        fields[4] = hex;
+        fields[5] = "1";
+        fields[6] = generatedAtUtc.ToString("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture);
+        fields[7] = generatedAtUtc.ToString("HH':'mm':'ss'.'fff", CultureInfo.InvariantCulture);
+        fields[8] = loggedAtUtc.ToString("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture);
+        fields[9] = loggedAtUtc.ToString("HH':'mm':'ss'.'fff", CultureInfo.InvariantCulture);
+        return fields;
+    }
+
+    /// <summary>Alert, emergency, SPI and on-ground flags, which AeroHub's tracks don't carry.</summary>
+    private static void SetFlags(string[] fields)
+    {
+        fields[18] = "0";
+        fields[19] = "0";
+        fields[20] = "0";
+        fields[21] = "0";
+    }
+
+    private static string Number(double? value, string format)
+    {
+        return value is { } number && double.IsFinite(number) ? number.ToString(format, CultureInfo.InvariantCulture) : string.Empty;
+    }
+
+    /// <summary>Callsigns come from feeds; keep the CSV intact whatever they contain.</summary>
+    private static string Sanitize(string callsign)
+    {
+        var cleaned = new string(callsign.Where(character => character != ',' && !char.IsControl(character)).ToArray());
+        return cleaned.Length <= 8 ? cleaned : cleaned[..8];
+    }
+
+    private static string Join(string[] fields) => string.Join(',', fields) + "\r\n";
+
+    [GeneratedRegex("^[0-9A-F]{6}$")]
+    private static partial Regex IcaoAddress();
+}
