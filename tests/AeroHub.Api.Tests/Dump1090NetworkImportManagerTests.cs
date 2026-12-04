@@ -52,6 +52,119 @@ public class Dump1090NetworkImportManagerTests
         Assert.Equal(SourceState.Offline, manager.GetStatus().State);
     }
 
+    [Theory]
+    [InlineData("192.168.50.146", 8080, "/data/aircraft.json", "http://192.168.50.146:8080/data/aircraft.json")]
+    [InlineData("piaware.local", 80, null, "http://piaware.local/data/aircraft.json")]
+    [InlineData("::1", 8080, "/data/aircraft.json", "http://[::1]:8080/data/aircraft.json")]
+    public void TryBuildPollUri_accepts_plain_hosts_and_absolute_paths(string host, int port, string? jsonPath, string expected)
+    {
+        Assert.True(Dump1090NetworkImportManager.TryBuildPollUri(host, port, jsonPath, out var uri, out _));
+        Assert.Equal(expected, uri.ToString());
+    }
+
+    [Theory]
+    [InlineData("", 8080, "/data/aircraft.json")]
+    [InlineData("host@evil.example", 8080, "/data/aircraft.json")]
+    [InlineData("host/path", 8080, "/data/aircraft.json")]
+    [InlineData("192.168.1.10", 0, "/data/aircraft.json")]
+    [InlineData("192.168.1.10", 70000, "/data/aircraft.json")]
+    [InlineData("192.168.1.10", 8080, "data/aircraft.json")]
+    [InlineData("192.168.1.10", 8080, "@evil.example/x")]
+    [InlineData("192.168.1.10", 8080, "//evil.example/x")]
+    [InlineData("192.168.1.10", 8080, "/\\evil.example/x")]
+    public void TryBuildPollUri_rejects_input_that_could_redirect_the_request(string host, int port, string jsonPath)
+    {
+        Assert.False(Dump1090NetworkImportManager.TryBuildPollUri(host, port, jsonPath, out _, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void Invalid_saved_autoconnect_settings_do_not_throw_from_constructor()
+    {
+        var settingsStore = new InMemorySettingsStore(new DecoderSettings() with
+        {
+            Dump1090 = new Dump1090Settings("192.168.1.10", Port: 0, AutoConnect: true)
+        });
+
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler("{}")),
+            new TestClock(),
+            new InMemoryAircraftTrackStore(new TestClock()),
+            new NullAircraftRegistryLookup(),
+            settingsStore);
+
+        Assert.Equal(SourceState.Failed, manager.GetStatus().State);
+        Assert.Contains(manager.GetDiagnostics(10), diagnostic => diagnostic.Code == "DUMP1090_AUTOCONNECT_FAILED");
+    }
+
+    [Fact]
+    public async Task Disconnect_clears_saved_autoconnect()
+    {
+        var settingsStore = new InMemorySettingsStore(new DecoderSettings());
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler("{\"aircraft\":[]}")),
+            new TestClock(),
+            new InMemoryAircraftTrackStore(new TestClock()),
+            new NullAircraftRegistryLookup(),
+            settingsStore);
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.1.10", 8080, "/data/aircraft.json", 3600));
+        Assert.True(settingsStore.GetSettings().Dump1090.AutoConnect);
+
+        await manager.DisconnectAsync();
+        Assert.False(settingsStore.GetSettings().Dump1090.AutoConnect);
+        Assert.Equal("192.168.1.10", settingsStore.GetSettings().Dump1090.Host);
+    }
+
+    [Fact]
+    public async Task Poll_loop_survives_unexpected_exceptions_and_reports_degraded()
+    {
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler("{\"aircraft\":[{\"hex\":\"a1b2c3\",\"lat\":44.8,\"lon\":-93.2}]}")),
+            new TestClock(),
+            new ThrowingTrackStore(),
+            new NullAircraftRegistryLookup());
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.1.10", 8080, "/data/aircraft.json", 3600));
+
+        for (var i = 0; i < 50 && manager.GetStatus().State == SourceState.Starting; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(SourceState.Degraded, manager.GetStatus().State);
+        Assert.Contains(manager.GetDiagnostics(10), diagnostic => diagnostic.Code == "DUMP1090_POLL_FAILED");
+
+        // Disconnecting must not rethrow anything from the loop.
+        await manager.DisconnectAsync();
+        Assert.Equal(SourceState.Offline, manager.GetStatus().State);
+    }
+
+    private sealed class InMemorySettingsStore(DecoderSettings settings) : ISettingsStore
+    {
+        private DecoderSettings _settings = settings;
+
+        public event EventHandler<DecoderSettings>? SettingsChanged;
+
+        public DecoderSettings GetSettings() => _settings;
+
+        public DecoderSettings UpdateSettings(DecoderSettings settings)
+        {
+            _settings = settings;
+            SettingsChanged?.Invoke(this, settings);
+            return settings;
+        }
+    }
+
+    private sealed class ThrowingTrackStore : IAircraftTrackStore
+    {
+        public event EventHandler<AircraftTrackSnapshot>? TrackUpdated { add { } remove { } }
+
+        public bool Upsert(AircraftTrackSnapshot track) => throw new InvalidOperationException("store unavailable");
+
+        public IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks() => [];
+    }
+
     private sealed class TestClock : IClock
     {
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;

@@ -21,6 +21,10 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     private readonly ISettingsStore? _settingsStore;
 
     private readonly object _gate = new();
+
+    // Serializes connect/disconnect so two concurrent calls cannot start two poll loops.
+    // The poll loop never takes this lock, so StopLoop can safely wait for it while held.
+    private readonly object _lifecycleGate = new();
     private readonly List<ImportDiagnostic> _diagnostics = [];
     private Dump1090ConnectionSnapshot _snapshot;
     private CancellationTokenSource? _loopCts;
@@ -56,11 +60,73 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
         if (_settingsStore is not null && dump1090Settings is { AutoConnect: true } && !string.IsNullOrWhiteSpace(dump1090Settings.Host))
         {
-            _ = ConnectAsync(new Dump1090ConnectionRequest(
-                dump1090Settings.Host,
-                dump1090Settings.Port,
-                dump1090Settings.JsonPath,
-                dump1090Settings.PollIntervalSeconds));
+            try
+            {
+                _ = ConnectAsync(new Dump1090ConnectionRequest(
+                    dump1090Settings.Host,
+                    dump1090Settings.Port,
+                    dump1090Settings.JsonPath,
+                    dump1090Settings.PollIntervalSeconds));
+            }
+            catch (InvalidOperationException exception)
+            {
+                // Invalid saved settings must never stop the backend from starting.
+                UpdateSnapshot(snapshot => snapshot with { State = SourceState.Failed, LastError = exception.Message });
+                AddDiagnostic("Warning", "DUMP1090_AUTOCONNECT_FAILED", $"Saved dump1090 settings could not be used: {exception.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Builds the poll URL from operator input. The host must be a plain DNS name or IP
+    /// address and the path must be an absolute path, so input such as
+    /// <c>host@evil.example</c> or a path of <c>@evil.example/x</c> cannot redirect the request.
+    /// </summary>
+    public static bool TryBuildPollUri(string? host, int port, string? jsonPath, out Uri uri, out string error)
+    {
+        uri = null!;
+        host = host?.Trim();
+        jsonPath = string.IsNullOrWhiteSpace(jsonPath) ? "/data/aircraft.json" : jsonPath.Trim();
+
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            error = "A dump1090 host is required.";
+            return false;
+        }
+
+        var bareHost = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
+
+        if (Uri.CheckHostName(bareHost) == UriHostNameType.Unknown)
+        {
+            error = "Host must be a DNS name or IP address.";
+            return false;
+        }
+
+        if (port is < 1 or > 65535)
+        {
+            error = "Port must be between 1 and 65535.";
+            return false;
+        }
+
+        if (!jsonPath.StartsWith('/') || jsonPath.StartsWith("//", StringComparison.Ordinal) || jsonPath.Contains('\\'))
+        {
+            error = "JSON path must be an absolute path starting with '/'.";
+            return false;
+        }
+
+        try
+        {
+            // A single-slash absolute path resolves against the base URI without touching
+            // its authority, so the request always goes to the validated host and port.
+            var baseUri = new UriBuilder(Uri.UriSchemeHttp, bareHost, port).Uri;
+            uri = new Uri(baseUri, jsonPath);
+            error = string.Empty;
+            return true;
+        }
+        catch (UriFormatException exception)
+        {
+            error = $"Invalid dump1090 address: {exception.Message}";
+            return false;
         }
     }
 
@@ -93,99 +159,111 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.IsNullOrWhiteSpace(request.Host))
+        if (!TryBuildPollUri(request.Host, request.Port, request.JsonPath, out var pollUri, out var error))
         {
-            throw new InvalidOperationException("A dump1090 host is required.");
+            throw new InvalidOperationException(error);
         }
 
-        if (request.Port is < 1 or > 65535)
-        {
-            throw new InvalidOperationException("Port must be between 1 and 65535.");
-        }
-
+        var host = request.Host.Trim();
         var pollIntervalSeconds = Math.Clamp(request.PollIntervalSeconds, 1, 3600);
-        var jsonPath = string.IsNullOrWhiteSpace(request.JsonPath) ? "/data/aircraft.json" : request.JsonPath;
+        var jsonPath = pollUri.PathAndQuery;
 
-        StopLoop();
-
-        SetSnapshot(_snapshot with
+        lock (_lifecycleGate)
         {
-            State = SourceState.Starting,
-            Host = request.Host,
-            Port = request.Port,
-            JsonPath = jsonPath,
-            PollIntervalSeconds = pollIntervalSeconds,
-            LastError = null
-        });
+            StopLoop();
 
-        if (_settingsStore is not null)
-        {
-            var current = _settingsStore.GetSettings();
-            _settingsStore.UpdateSettings(current with
+            UpdateSnapshot(snapshot => snapshot with
             {
-                Dump1090 = new Dump1090Settings(request.Host, request.Port, jsonPath, pollIntervalSeconds, AutoConnect: true)
+                State = SourceState.Starting,
+                Host = host,
+                Port = request.Port,
+                JsonPath = jsonPath,
+                PollIntervalSeconds = pollIntervalSeconds,
+                LastError = null
             });
-        }
 
-        var loopCts = new CancellationTokenSource();
-        _loopCts = loopCts;
-        _loopTask = Task.Run(() => RunPollLoopAsync(request.Host, request.Port, jsonPath, pollIntervalSeconds, loopCts.Token));
+            PersistSettings(new Dump1090Settings(host, request.Port, jsonPath, pollIntervalSeconds, AutoConnect: true));
+
+            var loopCts = new CancellationTokenSource();
+            _loopCts = loopCts;
+            _loopTask = Task.Run(() => RunPollLoopAsync(pollUri, pollIntervalSeconds, loopCts.Token));
+        }
 
         return Task.FromResult(GetStatus());
     }
 
     public Task<Dump1090ConnectionSnapshot> DisconnectAsync(CancellationToken cancellationToken = default)
     {
-        StopLoop();
-        SetSnapshot(_snapshot with { State = SourceState.Offline });
+        lock (_lifecycleGate)
+        {
+            StopLoop();
+            UpdateSnapshot(snapshot => snapshot with { State = SourceState.Offline });
+
+            // An explicit disconnect means "don't reconnect on the next start".
+            var saved = _settingsStore?.GetSettings().Dump1090;
+
+            if (saved is { AutoConnect: true })
+            {
+                PersistSettings(saved with { AutoConnect = false });
+            }
+        }
+
         AddDiagnostic("Info", "DUMP1090_DISCONNECTED", "Disconnected from dump1090.");
         return Task.FromResult(GetStatus());
     }
 
-    private async Task RunPollLoopAsync(string host, int port, string jsonPath, int pollIntervalSeconds, CancellationToken cancellationToken)
+    private void PersistSettings(Dump1090Settings dump1090Settings)
+    {
+        if (_settingsStore is null)
+        {
+            return;
+        }
+
+        var current = _settingsStore.GetSettings();
+        _settingsStore.UpdateSettings(current with { Dump1090 = dump1090Settings });
+    }
+
+    private async Task RunPollLoopAsync(Uri uri, int pollIntervalSeconds, CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(pollIntervalSeconds));
 
         try
         {
-            await PollOnceAsync(host, port, jsonPath, cancellationToken);
+            await PollOnceAsync(uri, cancellationToken);
 
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
-                await PollOnceAsync(host, port, jsonPath, cancellationToken);
+                await PollOnceAsync(uri, cancellationToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Expected when disconnecting.
         }
+        catch (Exception exception)
+        {
+            // Safety net: never let the loop die silently while the status still says Online.
+            UpdateSnapshot(snapshot => snapshot with { State = SourceState.Failed, LastError = exception.Message });
+            AddDiagnostic("Error", "DUMP1090_POLL_LOOP_FAILED", $"dump1090 polling stopped unexpectedly: {exception.Message}");
+        }
     }
 
-    private async Task PollOnceAsync(string host, int port, string jsonPath, CancellationToken cancellationToken)
+    private async Task PollOnceAsync(Uri uri, CancellationToken cancellationToken)
     {
-        var uri = new Uri($"http://{host}:{port}{jsonPath}");
-
         try
         {
             var client = _httpClientFactory.CreateClient("dump1090");
             var response = await client.GetFromJsonAsync<Dump1090AircraftJsonResponse>(uri, JsonOptions, cancellationToken);
 
             var (accepted, rejected) = ApplyAircraftResponse(response, uri);
+            var polledAtUtc = _clock.UtcNow;
 
-            long totalAccepted, totalRejected;
-
-            lock (_gate)
-            {
-                totalAccepted = _snapshot.AcceptedRecords + accepted;
-                totalRejected = _snapshot.RejectedRecords + rejected;
-            }
-
-            SetSnapshot(_snapshot with
+            UpdateSnapshot(snapshot => snapshot with
             {
                 State = SourceState.Online,
-                AcceptedRecords = totalAccepted,
-                RejectedRecords = totalRejected,
-                LastPolledAtUtc = _clock.UtcNow,
+                AcceptedRecords = snapshot.AcceptedRecords + accepted,
+                RejectedRecords = snapshot.RejectedRecords + rejected,
+                LastPolledAtUtc = polledAtUtc,
                 LastError = null
             });
         }
@@ -193,9 +271,11 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
         {
             throw;
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or TaskCanceledException)
+        catch (Exception exception)
         {
-            SetSnapshot(_snapshot with
+            // Any per-poll failure (network, bad JSON, a store or subscriber throwing) degrades
+            // the connection and is retried on the next tick instead of killing the loop.
+            UpdateSnapshot(snapshot => snapshot with
             {
                 State = SourceState.Degraded,
                 LastError = exception.Message
@@ -330,10 +410,13 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
         }
     }
 
-    private void SetSnapshot(Dump1090ConnectionSnapshot snapshot)
+    private void UpdateSnapshot(Func<Dump1090ConnectionSnapshot, Dump1090ConnectionSnapshot> update)
     {
+        Dump1090ConnectionSnapshot snapshot;
+
         lock (_gate)
         {
+            snapshot = update(_snapshot);
             _snapshot = snapshot;
         }
 
@@ -373,6 +456,9 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
     public void Dispose()
     {
-        StopLoop();
+        lock (_lifecycleGate)
+        {
+            StopLoop();
+        }
     }
 }

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroHub.Core;
 
@@ -20,19 +21,36 @@ public sealed class PlanespottersPhotoLookup(IHttpClientFactory httpClientFactor
     private readonly SemaphoreSlim _throttle = new(1, 1);
     private DateTimeOffset _lastRequestAtUtc = DateTimeOffset.MinValue;
 
+    /// <summary>True for a six-character ICAO 24-bit address (hex digits only).</summary>
+    public static bool IsIcaoHexAddress(string? value)
+    {
+        return value is { Length: 6 } && value.All(Uri.IsHexDigit);
+    }
+
     public async Task<AircraftPhotoInfo?> GetPhotoAsync(string hexAddress, CancellationToken cancellationToken = default)
     {
+        if (!IsIcaoHexAddress(hexAddress))
+        {
+            return null;
+        }
+
         var hex = hexAddress.ToLowerInvariant();
 
-        if (_cache.TryGetValue(hex, out var cached) && DateTimeOffset.UtcNow - cached.CachedAtUtc < CacheLifetime)
+        if (TryGetCached(hex, out var cachedPhoto))
         {
-            return cached.Photo;
+            return cachedPhoto;
         }
 
         await _throttle.WaitAsync(cancellationToken);
 
         try
         {
+            // Another caller may have fetched this address while we waited for the throttle.
+            if (TryGetCached(hex, out cachedPhoto))
+            {
+                return cachedPhoto;
+            }
+
             var waitFor = MinimumRequestInterval - (DateTimeOffset.UtcNow - _lastRequestAtUtc);
 
             if (waitFor > TimeSpan.Zero)
@@ -40,9 +58,15 @@ public sealed class PlanespottersPhotoLookup(IHttpClientFactory httpClientFactor
                 await Task.Delay(waitFor, cancellationToken);
             }
 
-            var photo = await FetchAsync(hex, cancellationToken);
+            var (photo, isDefinitive) = await FetchAsync(hex, cancellationToken);
             _lastRequestAtUtc = DateTimeOffset.UtcNow;
-            _cache[hex] = new CacheEntry(photo, DateTimeOffset.UtcNow);
+
+            // Only cache real answers ("photo" or "no photo"); transient failures retry next time.
+            if (isDefinitive)
+            {
+                _cache[hex] = new CacheEntry(photo, DateTimeOffset.UtcNow);
+            }
+
             return photo;
         }
         finally
@@ -51,7 +75,19 @@ public sealed class PlanespottersPhotoLookup(IHttpClientFactory httpClientFactor
         }
     }
 
-    private async Task<AircraftPhotoInfo?> FetchAsync(string hex, CancellationToken cancellationToken)
+    private bool TryGetCached(string hex, out AircraftPhotoInfo? photo)
+    {
+        if (_cache.TryGetValue(hex, out var cached) && DateTimeOffset.UtcNow - cached.CachedAtUtc < CacheLifetime)
+        {
+            photo = cached.Photo;
+            return true;
+        }
+
+        photo = null;
+        return false;
+    }
+
+    private async Task<(AircraftPhotoInfo? Photo, bool IsDefinitive)> FetchAsync(string hex, CancellationToken cancellationToken)
     {
         try
         {
@@ -64,22 +100,26 @@ public sealed class PlanespottersPhotoLookup(IHttpClientFactory httpClientFactor
 
             if (photo?.ThumbnailLarge?.Src is null && photo?.Thumbnail?.Src is null)
             {
-                return null;
+                return (null, true);
             }
 
-            return new AircraftPhotoInfo(
+            return (new AircraftPhotoInfo(
                 photo.Thumbnail?.Src ?? photo.ThumbnailLarge!.Src!,
                 photo.ThumbnailLarge?.Src,
                 photo.Photographer,
-                photo.Link);
+                photo.Link), true);
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
-            return null;
+            return (null, true);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException)
+        {
+            return (null, false);
         }
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return (null, false);
         }
     }
 
