@@ -25,6 +25,8 @@ public sealed class ExternalDecoderImportMapper(
     private readonly HashSet<string> _seenPayloads = new(StringComparer.Ordinal);
     private readonly Queue<string> _payloadOrder = new();
 
+    public const string DuplicateRecordCode = "IMPORT_DUPLICATE_RECORD";
+
     public string RecordLabel => "External decoder record";
 
     public async ValueTask<ImportOutcome> MapAsync(ExternalDecoderRecord? record, ImportRecordContext context, CancellationToken cancellationToken)
@@ -39,9 +41,12 @@ public sealed class ExternalDecoderImportMapper(
             return ImportOutcome.Reject("IMPORT_LINK_VALIDATION_FAILED", "External decoder record reported failed link validation and was quarantined.");
         }
 
-        if (!RememberPayload(payload))
+        // The same aircraft and message number with the same text is a retransmission (or the
+        // same frame heard twice). The text alone is not: many aircraft send identical canned
+        // reports and empty-text labels, and each of those is a real message.
+        if (!RememberPayload($"{record.AircraftIdentifier}|{record.MessageReference}|{payload}"))
         {
-            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", "External decoder record duplicated an earlier payload and was quarantined.");
+            return ImportOutcome.Reject(DuplicateRecordCode, "External decoder record duplicated an earlier message from the same aircraft and was quarantined.");
         }
 
         var domain = context.Source.Domain;

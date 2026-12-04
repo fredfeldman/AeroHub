@@ -173,6 +173,7 @@ public sealed class ExternalDecoderProcessTests : IDisposable
         using var manager = new ExternalDecoderProcessManager(clock, new InMemoryMessageBus(), new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new MessageSequence(), settings)
         {
             RestartDelay = TimeSpan.FromMilliseconds(20),
+            AllowBatchFiles = true,
         };
 
         await manager.StartAsync("dumpvdl2", new ExternalDecoderStartRequest(executable, "--gain 40"));
@@ -213,6 +214,17 @@ public sealed class ExternalDecoderProcessTests : IDisposable
         var notLaunchable = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.StartAsync("dump1090", new ExternalDecoderStartRequest()));
 
         Assert.Contains("must be named dumphfdl", wrongName.Message);
+
+        if (OperatingSystem.IsWindows())
+        {
+            // A batch file would run through cmd.exe, so its arguments could chain other commands.
+            var script = Path.Combine(_directory, "dumphfdl.cmd");
+            File.WriteAllText(script, "@echo off");
+            var clock = new SystemClock();
+            using var production = new ExternalDecoderProcessManager(clock, new InMemoryMessageBus(), new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new MessageSequence());
+            var batch = await Assert.ThrowsAsync<InvalidOperationException>(() => production.StartAsync("dumphfdl", new ExternalDecoderStartRequest(script, "& calc")));
+            Assert.Contains("must be a .exe program", batch.Message);
+        }
         Assert.Contains("does not exist", missing.Message);
         Assert.Contains("not launched by AeroHub", notLaunchable.Message);
     }
@@ -223,6 +235,7 @@ public sealed class ExternalDecoderProcessTests : IDisposable
         return new ExternalDecoderProcessManager(clock, bus, new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new MessageSequence())
         {
             RestartDelay = TimeSpan.FromMilliseconds(20),
+            AllowBatchFiles = true,
         };
     }
 

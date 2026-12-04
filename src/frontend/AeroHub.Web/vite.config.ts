@@ -5,7 +5,9 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: '0.0.0.0',
+    // Loopback only: the proxy forwards to an API with no authentication (it can start
+    // decoders and change settings), so the dev server must not be reachable from the LAN.
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       '/api': 'http://localhost:5157',

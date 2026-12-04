@@ -10,7 +10,19 @@ namespace AeroHub.Infrastructure;
 public sealed class AircraftRegistryLookup : IAircraftRegistryLookup
 {
     private readonly object _gate = new();
+    private readonly string? _databasePath;
     private Dictionary<string, AircraftRegistryEntry>? _entries;
+
+    /// <summary>Uses fixtures/aircraft-db/aircraft.csv.gz, found by searching up from the app folder.</summary>
+    public AircraftRegistryLookup()
+    {
+    }
+
+    /// <summary>Uses the given database file instead.</summary>
+    public AircraftRegistryLookup(string databasePath)
+    {
+        _databasePath = databasePath;
+    }
 
     public bool TryLookup(string hexAddress, out AircraftRegistryEntry entry)
     {
@@ -32,7 +44,7 @@ public sealed class AircraftRegistryLookup : IAircraftRegistryLookup
 
             try
             {
-                var path = FindDatabasePath();
+                var path = _databasePath ?? FindDatabasePath();
                 using var fileStream = File.OpenRead(path);
                 using var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress);
                 using var reader = new StreamReader(gzipStream);
@@ -62,9 +74,11 @@ public sealed class AircraftRegistryLookup : IAircraftRegistryLookup
                     entries[hex] = new AircraftRegistryEntry(registration, icaoTypeCode, operatorName, isMilitary);
                 }
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
             {
-                // Database is optional; enrichment simply stays unavailable.
+                // Database is optional; enrichment simply stays unavailable. A corrupt or partly
+                // downloaded .gz (InvalidDataException) must not make every lookup throw: the
+                // empty (or partial) table is kept, so the file isn't re-read on every call.
             }
 
             _entries = entries;

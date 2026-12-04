@@ -29,6 +29,16 @@ public sealed class SignalRMessageBroadcaster(
     // Aircraft tracks update far faster than a browser needs to redraw them (every poll, for
     // every aircraft in view). They are coalesced per aircraft and sent as one batch per tick.
     private readonly CoalescingBuffer<AircraftTrackSnapshot> _aircraftUpdates = new();
+
+    // Messages, import diagnostics and Remote ID observations go out on the same tick, only the
+    // newest of each: the console keeps 25 messages, 25 diagnostics and 100 observations, so
+    // a bulk import sends at most that many per tick instead of one event per line.
+    public const int RecentMessagesPerFlush = 25;
+    public const int RecentDiagnosticsPerFlush = 25;
+    public const int RecentRemoteIdObservationsPerFlush = 100;
+    private readonly RecentBuffer<NormalizedAviationMessage> _messages = new(RecentMessagesPerFlush);
+    private readonly RecentBuffer<ImportDiagnostic> _importDiagnostics = new(RecentDiagnosticsPerFlush);
+    private readonly RecentBuffer<RemoteIdObservation> _remoteIdObservations = new(RecentRemoteIdObservationsPerFlush);
     private CancellationTokenSource? _flushCts;
     private Task? _flushLoop;
 
@@ -119,6 +129,9 @@ public sealed class SignalRMessageBroadcaster(
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 await FlushAircraftUpdatesAsync().ConfigureAwait(false);
+                await FlushRecentAsync(_messages, "message.received", message => message.Id).ConfigureAwait(false);
+                await FlushRecentAsync(_importDiagnostics, "import.diagnostic", diagnostic => diagnostic.Id).ConfigureAwait(false);
+                await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -132,15 +145,24 @@ public sealed class SignalRMessageBroadcaster(
         return batch.Count == 0 ? Task.CompletedTask : BroadcastAsync(AircraftBatchEvent, batch, $"{batch.Count} aircraft");
     }
 
-    private void OnMessageReceived(object? sender, NormalizedAviationMessage message)
+    private async Task FlushRecentAsync<T>(RecentBuffer<T> buffer, string eventName, Func<T, string> id)
     {
-        _ = BroadcastAsync("message.received", message, message.Id);
+        var (items, skipped) = buffer.Drain();
+
+        if (skipped > 0)
+        {
+            logger.LogDebug("Sent the newest {Count} {EventName} events of {Total} this tick.", items.Count, eventName, items.Count + skipped);
+        }
+
+        foreach (var item in items)
+        {
+            await BroadcastAsync(eventName, item, id(item)).ConfigureAwait(false);
+        }
     }
 
-    private void OnImportDiagnosticReceived(object? sender, ImportDiagnostic diagnostic)
-    {
-        _ = BroadcastAsync("import.diagnostic", diagnostic, diagnostic.Id);
-    }
+    private void OnMessageReceived(object? sender, NormalizedAviationMessage message) => _messages.Add(message);
+
+    private void OnImportDiagnosticReceived(object? sender, ImportDiagnostic diagnostic) => _importDiagnostics.Add(diagnostic);
 
     private void OnImportStateChanged(object? sender, ImportStateSnapshot snapshot)
     {
@@ -167,10 +189,7 @@ public sealed class SignalRMessageBroadcaster(
         _aircraftUpdates.Add(track.AircraftIdentifier, track);
     }
 
-    private void OnRemoteIdObservationReceived(object? sender, RemoteIdObservation observation)
-    {
-        _ = BroadcastAsync("remote-id.observation", observation, observation.Id);
-    }
+    private void OnRemoteIdObservationReceived(object? sender, RemoteIdObservation observation) => _remoteIdObservations.Add(observation);
 
     private void OnSondeTrackUpdated(object? sender, SondeTelemetrySnapshot track)
     {

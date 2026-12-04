@@ -86,7 +86,8 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
   live.feeders.set(feeders ?? [])
   live.feederDiagnostics.set(feederDiagnostics === null ? [] : sortFeederDiagnostics(feederDiagnostics))
   live.decoderSettings.set(settings)
-  // The hub may already have delivered a newer list (and announced from it); don't roll it back.
+  // Normally the hub connects after this load; on a later reload of startup state the hub
+  // already holds a newer alert list (and has announced from it), so don't roll it back.
   if (!live.alertsKnown.get()) {
     live.alerts.set(alerts === null ? [] : sortAlerts(alerts))
     live.alertsKnown.set(alerts !== null)

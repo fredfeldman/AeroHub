@@ -96,6 +96,40 @@ public class DataIntegrityTests
     }
 
     [Fact]
+    public void A_corrupt_aircraft_database_leaves_lookups_empty_instead_of_failing()
+    {
+        using var directory = new TemporaryDirectory();
+        var path = Path.Combine(directory.Path, "aircraft.csv.gz");
+        File.WriteAllBytes(path, [0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x01, 0x02]);
+        var lookup = new AircraftRegistryLookup(path);
+
+        Assert.False(lookup.TryLookup("A1B2C3", out _));
+        Assert.False(lookup.TryLookup("A1B2C3", out _));
+    }
+
+    [Fact]
+    public void Settings_entries_without_an_id_are_dropped_so_the_next_start_still_works()
+    {
+        using var directory = new TemporaryDirectory();
+        var store = new JsonSettingsStore(directory.Path);
+
+        store.UpdateSettings(current => current with
+        {
+            Feeders = [null!, new FeederSettings(null!, null!, 0, null!, AutoStart: true), .. current.Feeders],
+            FrequencyProfiles = [null!, new LocalFrequencyProfileSetting("p1", "Profile", 130.0, null!)],
+            ExternalDecoders = [null!],
+        });
+
+        var reloaded = new JsonSettingsStore(directory.Path).GetSettings();
+        Assert.All(reloaded.Feeders, feeder => Assert.False(string.IsNullOrWhiteSpace(feeder.FeederId)));
+        Assert.Equal(2, reloaded.Feeders.Count);
+        Assert.Empty(Assert.Single(reloaded.FrequencyProfiles).Tags);
+        Assert.Empty(reloaded.ExternalDecoders!);
+        using var feeders = new FeederManager(new SystemClock(), settingsStore: new JsonSettingsStore(directory.Path));
+        Assert.NotEmpty(feeders.GetFeeders());
+    }
+
+    [Fact]
     public void The_jsonl_store_also_replaces_a_track_saved_with_the_same_time()
     {
         using var directory = new TemporaryDirectory();

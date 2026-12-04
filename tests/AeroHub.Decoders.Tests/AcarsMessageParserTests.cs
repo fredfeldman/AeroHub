@@ -60,6 +60,32 @@ public class AcarsMessageParserTests
         Assert.Equal("import-airframes-ndjson", imported.Provenance.SourceId);
     }
 
+    [Fact]
+    public void The_aircraft_the_decoder_reported_wins_over_identifier_like_payload_text()
+    {
+        var message = _parser.Parse(CreateInput("H1 #DFB POS 141200 N456CD") with { KnownAircraftIdentifier = "N789EF" });
+
+        Assert.Equal("N789EF", message.AircraftIdentifier);
+    }
+
+    [Theory]
+    [InlineData("H1 #DFB ETA 141200 NONE NEXT", null)]
+    [InlineData("H1 #DFB FROM A1B2C3", "A1B2C3")]
+    [InlineData("H1 #DFB REG N1", "N1")]
+    public void Plain_numbers_and_words_are_not_taken_for_aircraft(string payload, string? expected)
+    {
+        Assert.Equal(expected, _parser.Parse(CreateInput(payload)).AircraftIdentifier);
+    }
+
+    [Fact]
+    public void The_text_after_the_label_starts_at_the_second_token()
+    {
+        var message = _parser.Parse(CreateInput("H1 H"));
+
+        Assert.Equal("H1", message.Acars?.Label);
+        Assert.Equal("H", message.Acars?.UnconsumedText);
+    }
+
     private static AcarsParserInput CreateInput(
         string rawPayload,
         IngestionPath ingestionPath = IngestionPath.FixtureReplay,

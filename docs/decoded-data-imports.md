@@ -31,7 +31,7 @@ The import manager accepts valid ACARS decoded records and quarantines records t
 Current quarantine diagnostics:
 
 - `IMPORT_SCHEMA_MISMATCH`: required fields are missing, such as `rawPayload`.
-- `IMPORT_DUPLICATE_RECORD`: raw payload duplicates an earlier record in the same import run.
+- `IMPORT_DUPLICATE_RECORD`: raw payload duplicates an earlier record in the same import run (for dumphfdl/dumpvdl2/SATCOM records, the same aircraft, message number and payload; identical text from different aircraft is not a duplicate).
 - `IMPORT_OUT_OF_ORDER`: source timestamp moves backward during a single import run.
 - `IMPORT_RECORD_OVERSIZED`: record exceeds the starter size budget.
 - `IMPORT_JSON_INVALID`: line is not valid JSON for the import schema.

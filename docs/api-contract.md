@@ -35,7 +35,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 ### Sources, settings and decoders
 
 - `GET /api/sources`: frequency profiles from settings, reported as signal sources.
-- `GET /api/settings`, `PUT /api/settings`: decoder settings.
+- `GET /api/settings`, `PUT /api/settings`: decoder settings. List entries that are null or have no id (`feederId`, `sourceId`, `id`, `processId`) are dropped on save and on load, one entry per id is kept, and a non-finite WEFAX slant correction becomes 0.
 - `GET /api/decoders`: decoder catalog and state.
 
 ### Imports
@@ -68,7 +68,7 @@ Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 
 
 - `POST /api/fixtures/replay/acars`
 - `GET /api/streams/synthetic/metrics`, `POST /api/streams/synthetic/replay?speedMultiplier=1`
-- `GET /api/wefax/state`, `POST /api/wefax/replay?lineCount=96&partial=false`, `POST /api/wefax/controls?isInverted=false&slantCorrection=0`
+- `GET /api/wefax/state`, `POST /api/wefax/replay?lineCount=96&partial=false`, `POST /api/wefax/controls?isInverted=false&slantCorrection=0` (a non-finite `slantCorrection` returns 400)
 
 ### Storage
 
@@ -108,7 +108,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 
 ### Broadcasts (sent to all clients)
 
-- `message.received`: one normalized aviation message.
+- `message.received`: one normalized aviation message. Messages, `import.diagnostic` and `remote-id.observation` events are sent on the same 250 ms tick as `aircraft.batch`, only the newest 25, 25 and 100 per tick respectively, so a bulk import can't flood the connection; the full set stays available over HTTP.
 - `aircraft.batch`: an array of aircraft track snapshots. Track updates are coalesced per aircraft and flushed every 250 ms (`SignalR:AircraftBatchIntervalMilliseconds`, 50 to 5000), so each batch carries the latest track for every aircraft that changed since the previous one. Clients merge it into their track list by `aircraftIdentifier`. This replaced the per-update `aircraft.updated` event.
 - `remote-id.observation`: one decoded Remote ID observation.
 - `sonde.updated`: one radiosonde track changed.
@@ -194,7 +194,7 @@ External decoder process snapshots include process ID, display name, executable 
 
 External decoder diagnostics include diagnostic ID, timestamp, process ID, severity, code, and message.
 
-`dumphfdl` and `dumpvdl2` are launched as real processes (`canLaunch: true`). The executable is looked up on PATH unless a full path is given, and its file name must be the decoder's ID. Snapshots add `executablePath`, `arguments`, the OS `processId` while running, and `linesRead`, `messagesPublished`, `framesWithoutMessages` and `lastOutputAtUtc` (published about once a second). ACARS carried in HFDL or VDL2 frames becomes normalized messages with provenance path `ExternalProcess` and raw reference `{processId}:stdout:{line}`. A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; one that ran for a minute before exiting gets a fresh set of restarts. Settings keep each decoder's executable, arguments and whether to start it with AeroHub. The scenario simulation remains for `dump1090` and for decoders that aren't running.
+`dumphfdl` and `dumpvdl2` are launched as real processes (`canLaunch: true`). The executable is looked up on PATH unless a full path is given, and its file name must be the decoder's ID. On Windows it must be a `.exe`: a `.cmd` or `.bat` would run through `cmd.exe`, where the arguments could chain other commands. Duplicate frames (the same aircraft, message number and text) are counted, with a diagnostic for the 1st, 10th, 100th and so on. Snapshots add `executablePath`, `arguments`, the OS `processId` while running, and `linesRead`, `messagesPublished`, `framesWithoutMessages` and `lastOutputAtUtc` (published about once a second). ACARS carried in HFDL or VDL2 frames becomes normalized messages with provenance path `ExternalProcess` and raw reference `{processId}:stdout:{line}`. A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; one that ran for a minute before exiting gets a fresh set of restarts. Settings keep each decoder's executable, arguments and whether to start it with AeroHub. The scenario simulation remains for `dump1090` and for decoders that aren't running.
 
 ## Sprint 8 Datalink and SATCOM Details
 

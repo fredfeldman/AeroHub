@@ -5,11 +5,15 @@ import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
 import { isEmergencyTrack } from '../alerts/alerts.ts'
 import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon, type IconSpec } from './icons.ts'
 import { aircraftPopup, clusterPopup, navaidPopup, sondePopup } from './popups.ts'
-import { recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
+import { expiredHistoryIds, mergeHistoryEntries } from './historyMerge.ts'
+import { MAX_TRACK_HISTORY_POINTS, recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
 
 const RANGE_RING_MILES = [50, 100, 150, 200]
 
 const MAP_VIEW_STORAGE_KEY = 'aerohub-map-view'
+
+/** Trails are kept this long after an aircraft leaves the map: the 60-minute playback window and a margin. */
+const HISTORY_KEEP_MS = 65 * 60_000
 
 type MarkerSpec = {
   latLng: L.LatLngExpression
@@ -101,6 +105,11 @@ export function AircraftMap({
   const mapRef = useRef<L.Map | null>(null)
   const markersRef = useRef<Map<string, MarkerEntry>>(new Map())
   const historyRef = useRef<Map<string, TrackHistoryEntry[]>>(new Map())
+  // Aircraft whose saved history has been asked for (the map records points for every
+  // aircraft it shows, so "has history" can't tell whether the server's was loaded).
+  const historyRequestedRef = useRef<Set<string>>(new Set())
+  // Clusters depend on the zoom level, so a zoom must redraw the markers.
+  const [mapZoom, setMapZoom] = useState<number | null>(null)
   const trackLineRef = useRef<L.Polyline | null>(null)
   const rangeRingsRef = useRef<L.LayerGroup | null>(null)
   const playbackMarkerRef = useRef<L.CircleMarker | null>(null)
@@ -140,6 +149,7 @@ export function AircraftMap({
       maxZoom: 19,
     }).addTo(map)
 
+    map.on('zoomend', () => setMapZoom(map.getZoom()))
     map.on('moveend zoomend', () => {
       const center = map.getCenter()
 
@@ -411,6 +421,14 @@ export function AircraftMap({
       }
     }
 
+    // Forget trails of aircraft that left more than the playback window ago.
+    for (const id of expiredHistoryIds(historyRef.current, seenIds, Date.now() - HISTORY_KEEP_MS)) {
+      if (id !== selectedAircraftId) {
+        historyRef.current.delete(id)
+        historyRequestedRef.current.delete(id)
+      }
+    }
+
     redrawTrail()
     redrawPlaybackMarker()
 
@@ -421,7 +439,7 @@ export function AircraftMap({
         map.panTo(selectedMarker.getLatLng())
       }
     }
-  }, [tracks, sondes, navaids, selectedAircraftId, onSelectAircraft, redrawTrail, redrawPlaybackMarker, followSelectedAircraft, showNavaids, showClustering])
+  }, [tracks, sondes, navaids, selectedAircraftId, onSelectAircraft, redrawTrail, redrawPlaybackMarker, followSelectedAircraft, showNavaids, showClustering, mapZoom])
 
   useEffect(() => {
     const map = mapRef.current
@@ -440,10 +458,11 @@ export function AircraftMap({
   }, [redrawPlaybackMarker])
 
   useEffect(() => {
-    if (!selectedAircraftId || historyRef.current.has(selectedAircraftId)) {
+    if (!selectedAircraftId || selectedAircraftId.startsWith('sonde-') || selectedAircraftId.startsWith('navaid-') || historyRequestedRef.current.has(selectedAircraftId)) {
       return
     }
 
+    historyRequestedRef.current.add(selectedAircraftId)
     let cancelled = false
 
     async function loadHistory() {
@@ -451,23 +470,35 @@ export function AircraftMap({
         const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/history?limit=300`)
 
         if (!response.ok || cancelled) {
+          historyRequestedRef.current.delete(selectedAircraftId!)
           return
         }
 
         const samples = (await response.json()) as Array<{ latitude: number; longitude: number; recordedAtUtc: string }>
 
-        if (cancelled || samples.length < 2) {
+        if (cancelled) {
+          historyRequestedRef.current.delete(selectedAircraftId!)
           return
         }
 
+        if (samples.length === 0) {
+          return
+        }
+
+        // Saved positions first, then the points gathered since the page loaded.
         historyRef.current.set(
           selectedAircraftId!,
-          samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
+          mergeHistoryEntries(
+            historyRef.current.get(selectedAircraftId!) ?? [],
+            samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
+            MAX_TRACK_HISTORY_POINTS,
+          ),
         )
         redrawTrail()
         redrawPlaybackMarker()
       } catch {
         // Cached history is a convenience seed; the trail will keep accumulating client-side regardless.
+        historyRequestedRef.current.delete(selectedAircraftId!)
       }
     }
 

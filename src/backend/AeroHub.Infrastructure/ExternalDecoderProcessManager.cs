@@ -89,6 +89,12 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     /// <summary>Delay before the first automatic restart; it doubles for each further one.</summary>
     public TimeSpan RestartDelay { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Tests only: lets a .cmd/.bat stand-in run as a decoder. Windows runs batch files through
+    /// cmd.exe, which would interpret the free-form arguments as shell commands.
+    /// </summary>
+    public bool AllowBatchFiles { get; init; }
+
     public IReadOnlyList<ExternalDecoderProcessSnapshot> GetProcesses()
     {
         lock (_gate)
@@ -128,7 +134,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         var executablePath = string.IsNullOrWhiteSpace(request.ExecutablePath) ? current.ExecutablePath ?? current.Id : request.ExecutablePath.Trim();
         var arguments = request.Arguments is null ? current.Arguments ?? string.Empty : request.Arguments.Trim();
         ValidateArguments(arguments);
-        var resolvedPath = ResolveExecutable(current.Id, executablePath);
+        var resolvedPath = ResolveExecutable(current.Id, executablePath, AllowBatchFiles);
         var running = new RunningDecoder(resolvedPath, arguments, executablePath);
 
         lock (_gate)
@@ -278,8 +284,18 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     /// checks that it is the decoder it claims to be, so the endpoint can't launch an
     /// arbitrary program.
     /// </summary>
-    public static string ResolveExecutable(string processId, string executablePath)
+    public static string ResolveExecutable(string processId, string executablePath, bool allowBatchFiles = false)
     {
+        // On Windows only a real program: a .cmd/.bat would run through cmd.exe, where the
+        // arguments could chain any other command ("& del ...").
+        if (OperatingSystem.IsWindows()
+            && Path.HasExtension(executablePath)
+            && !Path.GetExtension(executablePath).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            && !(allowBatchFiles && IsBatchFile(executablePath)))
+        {
+            throw new InvalidOperationException($"The executable for {processId} must be a .exe program (got '{Path.GetFileName(executablePath)}').");
+        }
+
         if (executablePath.IndexOfAny(['\r', '\n', '\0']) >= 0)
         {
             throw new InvalidOperationException("The executable path contains invalid characters.");
@@ -299,7 +315,9 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 : throw new InvalidOperationException($"{executablePath} does not exist.");
         }
 
-        var extensions = OperatingSystem.IsWindows() && !Path.HasExtension(executablePath) ? new[] { ".exe", ".cmd", ".bat" } : [string.Empty];
+        var extensions = !OperatingSystem.IsWindows() || Path.HasExtension(executablePath)
+            ? [string.Empty]
+            : allowBatchFiles ? new[] { ".exe", ".cmd", ".bat" } : [".exe"];
 
         foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -316,6 +334,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         throw new InvalidOperationException($"{executablePath} was not found on PATH. Install it or give the full path to the executable.");
     }
+
+    private static bool IsBatchFile(string path) =>
+        Path.GetExtension(path).Equals(".cmd", StringComparison.OrdinalIgnoreCase)
+        || Path.GetExtension(path).Equals(".bat", StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateArguments(string arguments)
     {
@@ -514,6 +536,17 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 if (outcome.Accepted)
                 {
                     output.MessagesPublished++;
+                }
+                else if (outcome.Code == ExternalDecoderImportMapper.DuplicateRecordCode)
+                {
+                    // Retransmissions are routine on a live channel: count them, and report the
+                    // 1st, 10th, 100th... rather than every one.
+                    output.DuplicateFrames++;
+
+                    if (IsPowerOfTen(output.DuplicateFrames))
+                    {
+                        AddDiagnostic(processId, "Info", outcome.Code, $"{outcome.Message} ({output.DuplicateFrames} duplicate frame(s) so far.)");
+                    }
                 }
                 else
                 {
@@ -715,6 +748,8 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         public long FramesWithoutMessages { get; set; }
 
         public long MalformedLines { get; set; }
+
+        public long DuplicateFrames { get; set; }
 
         public DateTimeOffset? LastOutputAtUtc { get; set; }
     }

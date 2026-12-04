@@ -116,6 +116,11 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         using var command = _connection.CreateCommand();
         command.CommandText = """
             PRAGMA journal_mode = WAL;
+            -- In WAL mode NORMAL still can't corrupt the database on a crash; it only skips the
+            -- disk sync on each commit (a power cut can lose the last moments of data). FULL made
+            -- every track, position and message write wait for the disk while the track store
+            -- was locked: seconds per dump1090 poll on an SD card.
+            PRAGMA synchronous = NORMAL;
 
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
