@@ -27,6 +27,18 @@ public class SbsFormatterTests
     }
 
     [Fact]
+    public void A_squawk_adds_a_surveillance_line_and_an_emergency_sets_the_flag()
+    {
+        var normal = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt) with { Squawk = "1200" }, UpdatedAt);
+        var emergency = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt) with { Squawk = "7700" }, UpdatedAt);
+
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:05:06.789,2026/12/03,14:05:06.789,,,,,,,,1200,0,0,0,0\r\n", normal[^1]);
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:05:06.789,2026/12/03,14:05:06.789,,,,,,,,7700,0,-1,0,0\r\n", emergency[^1]);
+        Assert.All(emergency, line => Assert.EndsWith(",0,-1,0,0\r\n", line));
+        Assert.All(emergency, line => Assert.Equal(22, line.TrimEnd().Split(',').Length));
+    }
+
+    [Fact]
     public void Lines_stay_valid_csv_under_a_comma_decimal_culture()
     {
         var original = CultureInfo.CurrentCulture;

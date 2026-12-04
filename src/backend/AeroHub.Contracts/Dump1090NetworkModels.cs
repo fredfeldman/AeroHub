@@ -34,7 +34,9 @@ public sealed record Dump1090AircraftJsonEntry(
     double? Rssi,
     string? Category,
     [property: JsonPropertyName("t")] string? AircraftType,
-    [property: JsonPropertyName("r")] string? Registration);
+    [property: JsonPropertyName("r")] string? Registration,
+    string? Squawk = null,
+    string? Emergency = null);
 
 public sealed record Dump1090AircraftJsonResponse(
     double? Now,

@@ -1,13 +1,15 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using AeroHub.Contracts;
+using AeroHub.Infrastructure.Alerts;
 
 namespace AeroHub.Infrastructure.Feeders;
 
 /// <summary>
 /// Formats aircraft tracks as BaseStation (SBS-1) lines, the CSV that dump1090 serves on port
-/// 30003. A track becomes up to three lines, as a receiver would send them: MSG,1
-/// (identification), MSG,3 (airborne position) and MSG,4 (velocity). Every line has the 22
+/// 30003. A track becomes up to four lines, as a receiver would send them: MSG,1
+/// (identification), MSG,3 (airborne position), MSG,4 (velocity) and MSG,6 (squawk, with the
+/// emergency flag set for 7500/7600/7700 or an ADS-B emergency status). Every line has the 22
 /// standard fields and ends in CRLF. Numbers and dates use the invariant culture, so a
 /// machine set to a comma-decimal locale still writes valid CSV.
 /// </summary>
@@ -28,9 +30,10 @@ public static partial class SbsFormatter
             return [];
         }
 
-        var lines = new List<string>(3);
+        var lines = new List<string>(4);
         var generatedAtUtc = track.UpdatedAtUtc.ToUniversalTime();
         loggedAtUtc = loggedAtUtc.ToUniversalTime();
+        var isEmergency = AircraftAlertRules.Classify(track.Squawk, track.Emergency) is not null;
 
         if (!string.IsNullOrWhiteSpace(track.Callsign))
         {
@@ -45,7 +48,7 @@ public static partial class SbsFormatter
             fields[11] = Number(track.AltitudeFeet, "0");
             fields[14] = Number(latitude, "0.00000");
             fields[15] = Number(longitude, "0.00000");
-            SetFlags(fields);
+            SetFlags(fields, isEmergency);
             lines.Add(Join(fields));
         }
 
@@ -54,7 +57,15 @@ public static partial class SbsFormatter
             var fields = NewLine(4, hex, generatedAtUtc, loggedAtUtc);
             fields[12] = Number(track.GroundSpeedKnots, "0.#");
             fields[13] = Number(track.TrackDegrees, "0.#");
-            SetFlags(fields);
+            SetFlags(fields, isEmergency);
+            lines.Add(Join(fields));
+        }
+
+        if (AircraftAlertRules.NormalizeSquawk(track.Squawk) is { } squawk)
+        {
+            var fields = NewLine(6, hex, generatedAtUtc, loggedAtUtc);
+            fields[17] = squawk;
+            SetFlags(fields, isEmergency);
             lines.Add(Join(fields));
         }
 
@@ -78,11 +89,14 @@ public static partial class SbsFormatter
         return fields;
     }
 
-    /// <summary>Alert, emergency, SPI and on-ground flags, which AeroHub's tracks don't carry.</summary>
-    private static void SetFlags(string[] fields)
+    /// <summary>
+    /// Alert (squawk changed), emergency, SPI and on-ground flags. BaseStation writes true as
+    /// -1. AeroHub's tracks only carry the emergency state, so the others stay 0.
+    /// </summary>
+    private static void SetFlags(string[] fields, bool isEmergency)
     {
         fields[18] = "0";
-        fields[19] = "0";
+        fields[19] = isEmergency ? "-1" : "0";
         fields[20] = "0";
         fields[21] = "0";
     }

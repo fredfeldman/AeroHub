@@ -114,7 +114,7 @@ Review a source's state, owner, capability range, sample rate, bandwidth, queue,
 
 ### Data feeders
 
-The Data Feeders panel shares live aircraft as BaseStation (SBS-1) lines, the CSV format dump1090 serves on port 30003. Each aircraft update with an ICAO address becomes identification, position and velocity lines; Remote ID drones and sondes are not sent.
+The Data Feeders panel shares live aircraft as BaseStation (SBS-1) lines, the CSV format dump1090 serves on port 30003. Each aircraft update with an ICAO address becomes identification, position and velocity lines, plus a squawk line when the squawk is known, with the emergency flag set while the aircraft is in an emergency; Remote ID drones and sondes are not sent.
 
 - **Local SBS-1 (BaseStation) server** listens on `127.0.0.1:30003` by default. Point an SBS reader (Virtual Radar Server, PlanePlotter and similar) at it. Use `0.0.0.0` to accept readers from other machines. Only do that on a network you trust: anyone who can reach the port can read the feed.
 - **SBS-1 outbound push** connects to a receiver's SBS input, for example readsb started with `--net-sbs-in-port`. The default target is `127.0.0.1:30008`. It reconnects with a growing delay if the receiver is unavailable, and drops lines rather than queueing them while disconnected.
@@ -152,6 +152,12 @@ The map combines aircraft tracks, radiosonde positions, and nearby radio navigat
 - **Class filters:** include or exclude Military, Government, Commercial, Civilian, and Unknown classifications.
 - **Alt min / Alt max:** filter tracks by the shared aircraft altitude field in feet.
 - **Export (CSV) / Export (GeoJSON):** download the currently filtered map tracks. CSV includes track identity/type/class and position/motion fields; GeoJSON exports positioned tracks.
+
+### Emergency alerts
+
+When an aircraft squawks **7500** (unlawful interference), **7600** (radio failure) or **7700** (general emergency), or its ADS-B messages report an emergency status (medical, minimum fuel, no communications, downed and so on), an alert appears above the map. Critical alerts (7500, 7700, unlawful interference, downed) are red and warnings are amber. Each alert shows the callsign and registration when known, the ICAO address, the squawk, the altitude and when it started; **Show** selects the aircraft on the map. The aircraft gets a pulsing red ring on the map, is never grouped into a cluster marker, and has an **EMERGENCY** badge in the Aircraft list. Each new alert is also written to the Recent activity list.
+
+An alert ends when the aircraft squawks a normal code again, changes to a different emergency (the new one replaces it), or hasn't been heard for the stale-track timeout. Ended alerts stay under **Show N recently cleared** with when and why they ended. Squawk and emergency status come from dump1090/readsb (network or NDJSON import); ACARS and other sources don't report them, so their updates neither raise nor clear alerts.
 
 The shared altitude filter is in feet. Remote ID geodetic and height-above-ground values are shown separately in meters in the drone panel and are not substituted into this generic aircraft altitude filter.
 

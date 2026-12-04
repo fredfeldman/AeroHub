@@ -40,6 +40,10 @@ export type AircraftTrack = {
   remoteIdChannel?: number
   remoteIdRssi?: number
   remoteIdReceiverId?: string
+  /** Mode A code as four octal digits, e.g. "7700". */
+  squawk?: string
+  /** ADS-B emergency status as readsb reports it ("none", "general", "nordo"...). */
+  emergency?: string
   provenance: {
     path: string
     sourceId: string
@@ -564,4 +568,26 @@ export type Dump1090FormState = {
   port: number
   jsonPath: string
   pollIntervalSeconds: number
+}
+
+/** An aircraft squawking 7500/7600/7700 or reporting an ADS-B emergency status. */
+export type AircraftAlert = {
+  id: string
+  aircraftIdentifier: string
+  kind: string
+  severity: 'Critical' | 'Warning'
+  description: string
+  squawk?: string
+  emergency?: string
+  callsign?: string
+  registration?: string
+  latitude?: number
+  longitude?: number
+  altitudeFeet?: number
+  raisedAtUtc: string
+  lastSeenAtUtc: string
+  clearedAtUtc?: string
+  /** "reported-normal", "not-heard" or "superseded". */
+  clearedReason?: string
+  isActive: boolean
 }

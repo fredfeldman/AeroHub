@@ -1,5 +1,6 @@
 import { createRfStream, type RfStream } from '../features/rf/rfStream.ts'
 import type {
+  AircraftAlert,
   AircraftTrack,
   DecoderSettings,
   Dump1090ConnectionSnapshot,
@@ -30,6 +31,8 @@ export type LiveStores = {
   importDiagnostics: Store<ImportDiagnostic[]>
   streamMetrics: Store<StreamMetrics | null>
   aircraftTracks: Store<AircraftTrack[]>
+  /** Emergency alerts: active ones first, then recently cleared. */
+  alerts: Store<AircraftAlert[]>
   remoteIdObservations: Store<RemoteIdObservation[]>
   sondeTracks: Store<SondeTrack[]>
   externalProcesses: Store<ExternalDecoderProcess[]>
@@ -65,6 +68,7 @@ export function createLiveStores(): LiveStores {
     importDiagnostics: createStore<ImportDiagnostic[]>([]),
     streamMetrics: createStore<StreamMetrics | null>(null),
     aircraftTracks: createStore<AircraftTrack[]>([]),
+    alerts: createStore<AircraftAlert[]>([]),
     remoteIdObservations: createStore<RemoteIdObservation[]>([]),
     sondeTracks: createStore<SondeTrack[]>([]),
     externalProcesses: createStore<ExternalDecoderProcess[]>([]),

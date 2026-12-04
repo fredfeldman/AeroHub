@@ -31,7 +31,9 @@ public sealed record AdsbAircraftImportRecord(
     [property: JsonPropertyName("alt_baro")] JsonElement? AltBaroReadsb = null,
     [property: JsonPropertyName("seen_pos")] double? SeenPosReadsb = null,
     [property: JsonPropertyName("t")] string? AircraftTypeReadsb = null,
-    [property: JsonPropertyName("r")] string? RegistrationReadsb = null)
+    [property: JsonPropertyName("r")] string? RegistrationReadsb = null,
+    string? Squawk = null,
+    string? Emergency = null)
 {
     /// <summary>Barometric altitude in feet; null when absent or reported as "ground".</summary>
     [JsonIgnore]

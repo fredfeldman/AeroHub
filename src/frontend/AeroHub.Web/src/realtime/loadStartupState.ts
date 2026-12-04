@@ -1,11 +1,13 @@
 import { getJson, requireJson } from '../api/http.ts'
 import { sortAircraftTracks, sortRemoteIdObservations } from '../features/aircraft/tracks.ts'
+import { sortAlerts } from '../features/alerts/alerts.ts'
 import { sortFeederDiagnostics } from '../features/feeders/sorting.ts'
 import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardware/sorting.ts'
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
 import type {
+  AircraftAlert,
   AircraftTrack,
   DecoderSettings,
   DecoderState,
@@ -37,7 +39,7 @@ import type { LiveStores } from './liveStores.ts'
  * fails just leaves its slice empty.
  */
 export async function loadStartupState(live: LiveStores, signal: AbortSignal): Promise<HealthStatus> {
-  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings] = await Promise.all([
+  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings, alerts] = await Promise.all([
     requireJson<HealthStatus>('/api/health', signal),
     getJson<OperatorDiagnostics>('/api/diagnostics/operator', signal),
     getJson<RuntimeSource[]>('/api/sources', signal),
@@ -61,6 +63,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
     getJson<FeederStatus[]>('/api/feeders', signal),
     getJson<FeederDiagnostic[]>('/api/feeders/diagnostics', signal),
     getJson<DecoderSettings>('/api/settings', signal),
+    getJson<AircraftAlert[]>('/api/alerts', signal),
   ])
 
   live.operatorDiagnostics.set(operator)
@@ -83,6 +86,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
   live.feeders.set(feeders ?? [])
   live.feederDiagnostics.set(feederDiagnostics === null ? [] : sortFeederDiagnostics(feederDiagnostics))
   live.decoderSettings.set(settings)
+  live.alerts.set(alerts === null ? [] : sortAlerts(alerts))
 
   return health
 }

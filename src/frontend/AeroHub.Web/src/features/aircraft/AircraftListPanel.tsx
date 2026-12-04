@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { formatTime } from '../../lib/format.ts'
+import { isEmergencyTrack } from '../alerts/alerts.ts'
 import type { AircraftPhotoInfo, AircraftTrack } from '../../types.ts'
 import { SelectedAircraftCard } from './SelectedAircraftCard.tsx'
 import { AIRCRAFT_CLASS_COLORS, classifyAircraft } from './classify.ts'
@@ -93,10 +94,11 @@ export function AircraftListPanel({
                   />
                   <strong>{track.callsign ?? track.aircraftIdentifier}</strong>
                   {track.isStale ? <span className="stale-badge">STALE</span> : null}
+                  {isEmergencyTrack(track) ? <span className="emergency-badge">EMERGENCY {track.squawk ?? track.emergency?.toUpperCase()}</span> : null}
                 </div>
                 <span>{track.registration ?? 'Unregistered'} / {track.aircraftType ?? describeEmitterCategory(track.emitterCategory)}</span>
                 <span>
-                  {track.aircraftIdentifier} / {track.confidence} /{' '}
+                  {track.aircraftIdentifier} / {track.confidence} /{track.squawk ? ` squawk ${track.squawk} /` : ''}{' '}
                   <span className="aircraft-class-label" style={{ color: AIRCRAFT_CLASS_COLORS[aircraftClass] }}>
                     {aircraftClass}
                   </span>{' '}

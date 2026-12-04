@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Infrastructure.Alerts;
 using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
@@ -373,7 +374,9 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 AircraftType: string.IsNullOrWhiteSpace(entry.AircraftType) ? registryEntry.IcaoTypeCode : entry.AircraftType,
                 Registration: string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
                 OperatorName: registryEntry.Operator,
-                IsMilitary: registryEntry.IsMilitary);
+                IsMilitary: registryEntry.IsMilitary,
+                Squawk: AircraftAlertRules.NormalizeSquawk(entry.Squawk),
+                Emergency: AircraftAlertRules.NormalizeEmergency(entry.Emergency));
 
             // dump1090 re-sends every aircraft on every poll, so a position that is not newer
             // than the stored track is simply "no new data", not a fault worth reporting.

@@ -2,6 +2,7 @@ import L from 'leaflet'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ALLEN_TX_CENTER, MILES_TO_METERS } from '../../lib/geo.ts'
 import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
+import { isEmergencyTrack } from '../alerts/alerts.ts'
 import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon, type IconSpec } from './icons.ts'
 import { aircraftPopup, clusterPopup, navaidPopup, sondePopup } from './popups.ts'
 import { recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
@@ -287,7 +288,7 @@ export function AircraftMap({
         latLng: [track.latitude!, track.longitude!],
         icon: getAircraftIcon(track, isSelected),
         opacity: track.isStale ? 0.45 : 1,
-        zIndexOffset: isSelected ? 1000 : 0,
+        zIndexOffset: isSelected ? 1000 : isEmergencyTrack(track) ? 900 : 0,
         popup: () => aircraftPopup(track),
         onClick: () => onSelectAircraft(track.aircraftIdentifier),
       })
@@ -305,6 +306,12 @@ export function AircraftMap({
       const CLUSTER_RADIUS_PX = 50
 
       for (const track of validTracks) {
+        // An aircraft in an emergency is never hidden inside a group marker.
+        if (isEmergencyTrack(track)) {
+          renderAircraftMarker(track)
+          continue
+        }
+
         const point = map.latLngToContainerPoint([track.latitude!, track.longitude!])
         let assigned = false
 

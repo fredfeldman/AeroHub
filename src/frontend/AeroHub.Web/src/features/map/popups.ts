@@ -53,7 +53,7 @@ export function aircraftPopup(track: AircraftTrack): HTMLElement {
   return popup([
     [el('strong', undefined, track.callsign ?? track.aircraftIdentifier), ' ', el('span', 'source-badge', track.sourceId)],
     [`${track.registration ?? 'Unregistered'} / ${track.aircraftType ?? describeEmitterCategory(track.emitterCategory)}`],
-    [`${track.aircraftIdentifier} / ${track.confidence} / ${classifyAircraft(track)}`],
+    [`${track.aircraftIdentifier} / ${track.confidence} / ${classifyAircraft(track)}${track.squawk ? ` / squawk ${track.squawk}` : ''}`],
     ['Source: ', el('em', undefined, track.provenance?.sourceName ?? track.sourceType ?? track.sourceId)],
     [`${track.altitudeFeet?.toLocaleString() ?? 'n/a'} ft / ${track.groundSpeedKnots?.toFixed(0) ?? 'n/a'} kt / ${track.trackDegrees?.toFixed(0) ?? 'n/a'}°`],
     [distanceLine(track.latitude!, track.longitude!)],

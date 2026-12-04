@@ -4,6 +4,7 @@ import selectedPlaneIconUrl from '../../assets/aircraft-icons/splane.png'
 import { escapeHtml } from '../../lib/escapeHtml.ts'
 import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
 import { getAltitudeBandColor } from '../aircraft/classify.ts'
+import { isEmergencyTrack } from '../alerts/alerts.ts'
 import { DEFAULT_CATEGORY_INFO, EMITTER_CATEGORY_INFO } from '../aircraft/emitterCategories.ts'
 
 /**
@@ -20,9 +21,11 @@ export function getAircraftIcon(track: AircraftTrack, isSelected: boolean): Icon
   const rotation = info.rotatable ? Math.round(track.trackDegrees ?? 0) : 0
   const size = isSelected ? 34 : 24
   const bandColor = getAltitudeBandColor(track.altitudeFeet)
+  const emergency = isEmergencyTrack(track)
+  const className = ['aircraft-marker-icon', isSelected ? 'selected' : '', emergency ? 'emergency' : ''].filter(Boolean).join(' ')
 
-  return { key: `aircraft|${iconUrl}|${rotation}|${size}|${bandColor}|${isSelected}`, build: () => L.divIcon({
-    className: isSelected ? 'aircraft-marker-icon selected' : 'aircraft-marker-icon',
+  return { key: `aircraft|${iconUrl}|${rotation}|${size}|${bandColor}|${isSelected}|${emergency}`, build: () => L.divIcon({
+    className,
     html: `<span class="altitude-band" style="background:${bandColor};"></span><img src="${iconUrl}" alt="" style="width:${size}px;height:${size}px;transform:rotate(${rotation}deg);" />`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],

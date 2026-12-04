@@ -140,3 +140,16 @@ public interface IDump1090NetworkImportManager
 
     Task<Dump1090ConnectionSnapshot> DisconnectAsync(CancellationToken cancellationToken = default);
 }
+
+/// <summary>Watches aircraft tracks for emergency squawks and ADS-B emergency status.</summary>
+public interface IAircraftAlertMonitor
+{
+    /// <summary>An aircraft started reporting an emergency (or a different one).</summary>
+    event EventHandler<AircraftAlert>? AlertRaised;
+
+    /// <summary>An active alert ended; the alert carries when and why.</summary>
+    event EventHandler<AircraftAlert>? AlertCleared;
+
+    /// <summary>Active alerts first (newest first), then recently cleared ones.</summary>
+    IReadOnlyList<AircraftAlert> GetAlerts();
+}

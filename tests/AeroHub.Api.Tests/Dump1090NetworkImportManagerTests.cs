@@ -16,7 +16,7 @@ public class Dump1090NetworkImportManagerTests
           "now": 1700000000.0,
           "messages": 12345,
           "aircraft": [
-            { "hex": "a1b2c3", "flight": "AAL123 ", "lat": 44.881, "lon": -93.221, "alt_baro": 34000, "gs": 432.5, "track": 88.2, "seen_pos": 1.2, "messages": 500, "rssi": -12.3 },
+            { "hex": "a1b2c3", "flight": "AAL123 ", "lat": 44.881, "lon": -93.221, "alt_baro": 34000, "gs": 432.5, "track": 88.2, "seen_pos": 1.2, "messages": 500, "rssi": -12.3, "squawk": "7700", "emergency": "general" },
             { "hex": "bad", "lat": 10, "lon": 10 },
             { "hex": "d4e5f6", "lat": 999, "lon": -93.1 }
           ]
@@ -44,7 +44,8 @@ public class Dump1090NetworkImportManagerTests
         Assert.Equal(SourceState.Online, status.State);
         Assert.Equal(1, status.AcceptedRecords);
         Assert.Equal(2, status.RejectedRecords);
-        Assert.Contains(tracks, track => track.AircraftIdentifier == "A1B2C3" && track.Callsign == "AAL123" && track.SourceType == "Imported ADS-B/dump1090 (network)");
+        Assert.Contains(tracks, track => track.AircraftIdentifier == "A1B2C3" && track.Callsign == "AAL123" && track.SourceType == "Imported ADS-B/dump1090 (network)"
+            && track.Squawk == "7700" && track.Emergency == "general");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_SCHEMA_MISMATCH");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_ADSB_INVALID_POSITION");
 

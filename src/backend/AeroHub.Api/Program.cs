@@ -5,6 +5,7 @@ using AeroHub.Api.Services;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
+using AeroHub.Infrastructure.Alerts;
 using AeroHub.Infrastructure.Imports;
 using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json.Serialization;
@@ -43,6 +44,7 @@ builder.Services.AddSingleton<IMessageBus, InMemoryMessageBus>();
 builder.Services.AddSingleton<IAcarsMessageParser, AcarsMessageParser>();
 builder.Services.AddSingleton<IFixtureReplayService, FixtureReplayService>();
 builder.Services.AddSingleton<IAircraftTrackStore, InMemoryAircraftTrackStore>();
+builder.Services.AddSingleton<IAircraftAlertMonitor, AircraftAlertMonitor>();
 builder.Services.AddSingleton<IRemoteIdObservationStore, InMemoryRemoteIdObservationStore>();
 builder.Services.AddSingleton<IAircraftRegistryLookup, AircraftRegistryLookup>();
 builder.Services.AddSingleton<ISondeTrackStore, InMemorySondeTrackStore>();
@@ -117,6 +119,7 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "sbs-feeder",
             "external-decoder-processes",
             "import-file-upload",
+            "aircraft-emergency-alerts",
             "decoder-settings-persistence"
         ]))
 .WithName("GetHealth")
@@ -191,6 +194,11 @@ app.MapGet("/api/imports/diagnostics", (IImportManager importManager, int limit 
 app.MapGet("/api/aircraft", (IAircraftTrackStore aircraftTrackStore) =>
     aircraftTrackStore.GetCurrentTracks())
 .WithName("GetAircraftTracks")
+.WithOpenApi();
+
+app.MapGet("/api/alerts", (IAircraftAlertMonitor alertMonitor) =>
+    alertMonitor.GetAlerts())
+.WithName("GetAircraftAlerts")
 .WithOpenApi();
 
 app.MapGet("/api/remote-id/observations", (IRemoteIdObservationStore observationStore, int limit = 100) =>

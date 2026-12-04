@@ -25,6 +25,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `GET /api/messages/recent?limit=50`: recent normalized aviation messages.
 - `GET /api/aircraft`: current non-stale aircraft tracks (ADS-B, ADS-C and Remote ID; Remote ID identifiers use the `RID:` prefix).
 - `GET /api/aircraft/{aircraftIdentifier}/history?limit=300`: stored position history for one aircraft.
+- `GET /api/alerts`: emergency alerts, active ones first (newest first), then up to 20 recently cleared. An alert is raised when an aircraft track carries squawk 7500, 7600 or 7700, or an ADS-B `emergency` status other than `none` (the status wins when both are present). It is cleared when the aircraft reports a normal squawk or status (`clearedReason: "reported-normal"`), when it reports a different emergency (`"superseded"`, and a new alert is raised), or when it hasn't been heard for the stale-track timeout (`"not-heard"`). Updates that carry neither field, such as ACARS positions, leave an alert as it is. Tracks carry `squawk` (four octal digits) and `emergency` when the source reports them: dump1090/readsb JSON and ADS-B NDJSON imports.
 - `GET /api/aircraft/{aircraftIdentifier}/photo`: Planespotters photo lookup; 404 unless the identifier is a six-digit ICAO hex address.
 - `GET /api/remote-id/observations?limit=100`: recent decoded Remote ID observations (bounded in-memory window).
 - `GET /api/sondes`: current radiosonde tracks.
@@ -52,7 +53,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `POST /api/feeders/start` (body: `FeederStartRequest` with `feederId`, optional `host`, `port`), `POST /api/feeders/{feederId}/stop`
 - `POST /api/feeders/{feederId}/test`: send every aircraft updated in the last minute right away (400 if the feeder is stopped or there are none).
 
-Feeders share live aircraft as BaseStation (SBS-1) lines: `sbs-server` listens (default `127.0.0.1:30003`) for SBS readers, and `sbs-outbound` pushes to a receiver's SBS input (default `127.0.0.1:30008`), reconnecting with backoff. The two Beast feeders are listed with `isAvailable: false` and an `unavailableReason`: Beast needs raw Mode S frames, and AeroHub only receives decoded tracks.
+Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 with the squawk when known; the emergency flag is `-1` while the aircraft is in an emergency): `sbs-server` listens (default `127.0.0.1:30003`) for SBS readers, and `sbs-outbound` pushes to a receiver's SBS input (default `127.0.0.1:30008`), reconnecting with backoff. The two Beast feeders are listed with `isAvailable: false` and an `unavailableReason`: Beast needs raw Mode S frames, and AeroHub only receives decoded tracks.
 
 ### External decoders and hardware sources
 
@@ -103,6 +104,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 | `GetFeeders()` | `feeder.snapshot` |
 | `GetFeederDiagnostics(limit = 50)` | `feeder.diagnostic.snapshot` |
 | `GetSettings()` | `settings.snapshot` |
+| `GetAlerts()` | `alert.snapshot` |
 
 ### Broadcasts (sent to all clients)
 
@@ -118,6 +120,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 - `spectrum.frame`, `waterfall.rows`, `stream.metrics`: reduced visualization products.
 - `wefax.state`, `wefax.lines`
 - `settings.updated`: decoder settings changed.
+- `alert.raised`, `alert.cleared`: one aircraft alert, sent immediately rather than with the aircraft batch. A cleared alert has the same `id` as the raise it ends, with `clearedAtUtc`, `clearedReason` and `isActive: false`.
 
 ### Planned, not implemented
 

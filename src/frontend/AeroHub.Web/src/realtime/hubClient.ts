@@ -5,7 +5,9 @@ import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardwa
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
+import { applyAlert, describeAlertAircraft, sortAlerts } from '../features/alerts/alerts.ts'
 import type {
+  AircraftAlert,
   AircraftTrack,
   DecoderSettings,
   Dump1090ConnectionSnapshot,
@@ -109,6 +111,13 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<FeederDiagnostic>('feeder.diagnostic', (diagnostic) =>
     stores.feederDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortFeederDiagnostics, RECENT_DIAGNOSTICS)))
 
+  handle<AircraftAlert[]>('alert.snapshot', (snapshot) => stores.alerts.set(sortAlerts(snapshot)))
+  handle<AircraftAlert>('alert.raised', (alert) => {
+    stores.alerts.set((current) => applyAlert(current, alert))
+    logActivity(stores, `ALERT ${describeAlertAircraft(alert)}: ${alert.description}`)
+  })
+  handle<AircraftAlert>('alert.cleared', (alert) => stores.alerts.set((current) => applyAlert(current, alert)))
+
   handle<DecoderSettings>('settings.snapshot', (snapshot) => stores.decoderSettings.set(snapshot))
   handle<DecoderSettings>('settings.updated', (updated) => stores.decoderSettings.set(updated))
 }
@@ -159,6 +168,7 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
     await connection.invoke('GetFeeders')
     await connection.invoke('GetFeederDiagnostics', 50)
     await connection.invoke('GetSettings')
+    await connection.invoke('GetAlerts')
   }
 
   async function start() {

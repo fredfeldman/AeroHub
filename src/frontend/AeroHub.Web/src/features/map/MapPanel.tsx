@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AIRCRAFT_CLASS_COLORS, ALL_AIRCRAFT_CLASSES, classifyAircraft } from '../aircraft/classify.ts'
 import { AircraftListPanel } from '../aircraft/AircraftListPanel.tsx'
 import { exportTracksAsCsv, exportTracksAsGeoJson } from '../aircraft/export.ts'
+import { AlertBanner } from '../alerts/AlertBanner.tsx'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
 import type { AircraftClass } from '../../types.ts'
@@ -79,6 +80,7 @@ export function MapPanel() {
           {mapTracks.filter((track) => track.latitude != null && track.longitude != null).length} positioned / {mapTracks.length} tracks
         </span>
       </div>
+      <AlertBanner onShowAircraft={setSelectedAircraftId} />
       <div className="map-toggles">
         <label className="flight-track-toggle">
           <input type="checkbox" checked={showFlightTrack} onChange={(event) => setShowFlightTrack(event.target.checked)} />

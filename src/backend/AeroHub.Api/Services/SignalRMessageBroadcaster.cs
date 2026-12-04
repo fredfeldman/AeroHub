@@ -18,6 +18,7 @@ public sealed class SignalRMessageBroadcaster(
     IDump1090NetworkImportManager dump1090ImportManager,
     IFeederManager feederManager,
     ISettingsStore settingsStore,
+    IAircraftAlertMonitor alertMonitor,
     IHubContext<AeroHubHub> hubContext,
     IConfiguration configuration,
     ILogger<SignalRMessageBroadcaster> logger) : IHostedService
@@ -60,6 +61,8 @@ public sealed class SignalRMessageBroadcaster(
         feederManager.DiagnosticReceived += OnFeederDiagnosticReceived;
         feederManager.FeederStateChanged += OnFeederStateChanged;
         settingsStore.SettingsChanged += OnSettingsChanged;
+        alertMonitor.AlertRaised += OnAlertRaised;
+        alertMonitor.AlertCleared += OnAlertCleared;
         return Task.CompletedTask;
     }
 
@@ -85,6 +88,8 @@ public sealed class SignalRMessageBroadcaster(
         feederManager.DiagnosticReceived -= OnFeederDiagnosticReceived;
         feederManager.FeederStateChanged -= OnFeederStateChanged;
         settingsStore.SettingsChanged -= OnSettingsChanged;
+        alertMonitor.AlertRaised -= OnAlertRaised;
+        alertMonitor.AlertCleared -= OnAlertCleared;
 
         // The host can call StopAsync more than once during shutdown; only the first call
         // takes ownership of the flush loop.
@@ -225,6 +230,17 @@ public sealed class SignalRMessageBroadcaster(
     private void OnSettingsChanged(object? sender, DecoderSettings settings)
     {
         _ = BroadcastAsync("settings.updated", settings, "decoder-settings");
+    }
+
+    // Sent straight away rather than with the aircraft batch: an emergency shouldn't wait.
+    private void OnAlertRaised(object? sender, AircraftAlert alert)
+    {
+        _ = BroadcastAsync("alert.raised", alert, alert.Id);
+    }
+
+    private void OnAlertCleared(object? sender, AircraftAlert alert)
+    {
+        _ = BroadcastAsync("alert.cleared", alert, alert.Id);
     }
 
     private async Task BroadcastAsync<T>(string eventName, T payload, string payloadId)
