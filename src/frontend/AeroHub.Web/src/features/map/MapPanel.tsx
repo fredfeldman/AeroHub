@@ -4,6 +4,7 @@ import { AircraftListPanel } from '../aircraft/AircraftListPanel.tsx'
 import { exportTracksAsCsv, exportTracksAsGeoJson } from '../aircraft/export.ts'
 import { AlertBanner } from '../alerts/AlertBanner.tsx'
 import { AlertNotificationToggle } from '../alerts/AlertNotificationToggle.tsx'
+import { AlertSoundToggle } from '../alerts/AlertSoundToggle.tsx'
 import { onNotificationShowAircraft } from '../alerts/notifications.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
@@ -116,6 +117,7 @@ export function MapPanel() {
           Position only
         </label>
         <AlertNotificationToggle />
+        <AlertSoundToggle />
       </div>
       <div className="map-filters">
         <div className="map-class-filters" aria-label="Filter by aircraft class">
