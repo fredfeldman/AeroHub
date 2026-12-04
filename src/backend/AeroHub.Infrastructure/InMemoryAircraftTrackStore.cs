@@ -52,8 +52,9 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
                 track = MergeRemoteIdMetadata(existing, track);
 
                 // Sources such as ACARS don't report the squawk; keep the last one a receiver
-                // reported rather than wiping an emergency off the map and the SBS feed.
-                if (track.Squawk is null && track.Emergency is null)
+                // reported rather than wiping an emergency off the map and the SBS feed. Not from
+                // a stale track, though: an aircraft back after hours isn't still squawking 7700.
+                if (track.Squawk is null && track.Emergency is null && track.UpdatedAtUtc - existing.UpdatedAtUtc <= StaleAfter)
                 {
                     track = track with { Squawk = existing.Squawk, Emergency = existing.Emergency };
                 }
@@ -77,6 +78,35 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
         }
 
         TrackUpdated?.Invoke(this, normalized);
+        return true;
+    }
+
+    public bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency)
+    {
+        if (squawk is null && emergency is null)
+        {
+            return false;
+        }
+
+        AircraftTrackSnapshot updated;
+
+        lock (_gate)
+        {
+            EnsureHydrated();
+
+            if (!_tracks.TryGetValue(aircraftIdentifier, out var existing)
+                || clock.UtcNow - existing.UpdatedAtUtc > StaleAfter
+                || (existing.Squawk == squawk && existing.Emergency == emergency))
+            {
+                return false;
+            }
+
+            // The position and its time stay as they were; only the status is newer.
+            updated = existing with { Squawk = squawk, Emergency = emergency };
+            _tracks[aircraftIdentifier] = updated;
+        }
+
+        TrackUpdated?.Invoke(this, updated);
         return true;
     }
 

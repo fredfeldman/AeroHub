@@ -336,12 +336,16 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             var hasPosition = ImportRules.IsValidCoordinate(entry.Lat, entry.Lon);
 
             // A squawk matters even when the position is missing, stale or unchanged, so the
-            // alert monitor hears every aircraft, not only those that make a new track point.
+            // alert monitor hears every aircraft, not only those that make a new track point,
+            // and a known track takes the new squawk without waiting for a newer position.
+            var squawk = AircraftAlertRules.NormalizeSquawk(entry.Squawk);
+            var emergency = AircraftAlertRules.NormalizeEmergency(entry.Emergency);
+            _aircraftTrackStore.UpdateStatus(hex, squawk, emergency);
             _alertMonitor?.Observe(new AircraftStatusReport(
                 hex,
                 receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.Seen ?? entry.SeenPos ?? 0)),
-                AircraftAlertRules.NormalizeSquawk(entry.Squawk),
-                AircraftAlertRules.NormalizeEmergency(entry.Emergency),
+                squawk,
+                emergency,
                 string.IsNullOrWhiteSpace(entry.Flight) ? null : entry.Flight.Trim(),
                 string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
                 hasPosition && entry.SeenPos is not > 900 ? entry.Lat : null,
@@ -391,8 +395,8 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 Registration: string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
                 OperatorName: registryEntry.Operator,
                 IsMilitary: registryEntry.IsMilitary,
-                Squawk: AircraftAlertRules.NormalizeSquawk(entry.Squawk),
-                Emergency: AircraftAlertRules.NormalizeEmergency(entry.Emergency));
+                Squawk: squawk,
+                Emergency: emergency);
 
             // dump1090 re-sends every aircraft on every poll, so a position that is not newer
             // than the stored track is simply "no new data", not a fault worth reporting.

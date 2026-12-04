@@ -69,6 +69,13 @@ public interface IAircraftTrackStore
     IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks();
 
     bool Upsert(AircraftTrackSnapshot track);
+
+    /// <summary>
+    /// Sets a known aircraft's squawk and emergency status without a new position, for a
+    /// receiver that hears the squawk while the position is missing or unchanged. False when
+    /// the aircraft has no current track or nothing changed.
+    /// </summary>
+    bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency) => false;
 }
 
 public interface IRemoteIdObservationStore

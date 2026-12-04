@@ -36,6 +36,12 @@ export function applyAlert(current: AircraftAlert[], alert: AircraftAlert): Airc
   return sortAlerts([...current.filter((item) => item.id !== alert.id), alert])
 }
 
+/** Active alerts in a fresh snapshot that the console didn't know about (raised while it was disconnected). */
+export function newlyActiveAlerts(known: AircraftAlert[], snapshot: AircraftAlert[]): AircraftAlert[] {
+  const knownIds = new Set(known.map((alert) => alert.id))
+  return snapshot.filter((alert) => alert.isActive && !knownIds.has(alert.id))
+}
+
 /** "AAL123 (N12345)", falling back to the ICAO address. */
 export function describeAlertAircraft(alert: AircraftAlert): string {
   const name = alert.callsign ?? alert.aircraftIdentifier

@@ -79,6 +79,10 @@ export function onNotificationShowAircraft(handler: (aircraftIdentifier: string)
 /** Shows a desktop notification for a newly raised alert, if wanted, allowed and useful. */
 export function notifyAlertRaised(alert: AircraftAlert) {
   const support = notificationSupport()
+  if (support !== 'granted') {
+    return
+  }
+
   const consoleInView = document.visibilityState === 'visible' && document.hasFocus()
   if (!shouldNotify({ wanted: notificationsWanted(), support, consoleInView })) {
     return

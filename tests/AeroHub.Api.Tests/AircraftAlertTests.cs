@@ -178,6 +178,41 @@ public sealed class AircraftAlertMonitorTests : IDisposable
         Assert.True(Assert.Single(_monitor.GetAlerts()).IsActive);
     }
 
+    [Fact]
+    public void A_status_heard_without_a_new_position_reaches_the_track()
+    {
+        // The position stalls (no newer track point) while the squawk changes.
+        Report("A1B2C3", squawk: "1200", seconds: 1);
+        Assert.True(_tracks.UpdateStatus("A1B2C3", "7700", null));
+        Assert.Equal("7700", Assert.Single(_tracks.GetCurrentTracks()).Squawk);
+        Assert.Equal("emergency", Assert.Single(_raised).Kind);
+
+        // An ACARS update then carries the current squawk, not the stale one: no false clear.
+        Report("A1B2C3", squawk: null, seconds: 2);
+        Assert.Empty(_cleared);
+
+        Assert.True(_tracks.UpdateStatus("A1B2C3", "1200", null));
+        Report("A1B2C3", squawk: null, seconds: 3);
+        Assert.Single(_raised);
+        Assert.Equal(AircraftAlertMonitor.ClearedReportedNormal, Assert.Single(_cleared).ClearedReason);
+        Assert.False(_tracks.UpdateStatus("A1B2C3", "1200", null));
+    }
+
+    [Fact]
+    public void A_squawk_is_not_carried_from_a_stale_track()
+    {
+        Report("A1B2C3", squawk: "7700", seconds: 1);
+        _clock.UtcNow += TimeSpan.FromHours(2);
+        _monitor.ClearSilentAircraft();
+        _raised.Clear();
+
+        // Back two hours later, first heard over ACARS: not still squawking 7700.
+        Report("A1B2C3", squawk: null, seconds: 0);
+
+        Assert.Null(_tracks.GetCurrentTracks().Single().Squawk);
+        Assert.Empty(_raised);
+    }
+
     private void Report(string hex, string? squawk, int seconds, string? callsign = null, double latitude = 33.1041)
     {
         var updatedAt = _clock.UtcNow.AddSeconds(seconds);

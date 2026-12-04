@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
+import type { AircraftAlert, AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
 import { registerHubHandlers } from './hubClient.ts'
 import { createLiveStores } from './liveStores.ts'
 
@@ -19,7 +19,37 @@ function track(id: string, altitudeFeet?: number) {
   return { aircraftIdentifier: id, altitudeFeet } as AircraftTrack
 }
 
+function alert(id: string, aircraftIdentifier: string): AircraftAlert {
+  return {
+    id,
+    aircraftIdentifier,
+    kind: 'emergency',
+    severity: 'Critical',
+    description: 'Squawk 7700: general emergency',
+    raisedAtUtc: '2026-12-04T12:00:00Z',
+    lastSeenAtUtc: '2026-12-04T12:00:00Z',
+    isActive: true,
+  }
+}
+
 describe('registerHubHandlers', () => {
+  it('announces alerts raised while disconnected, but not those the page already had', () => {
+    const { stores, emit } = setup()
+    stores.alerts.set([alert('alert-1', 'A1B2C3')])
+
+    // First connect: the snapshot only confirms what the page loaded.
+    emit('alert.snapshot', [alert('alert-1', 'A1B2C3'), alert('alert-2', 'D4E5F6')])
+    expect(stores.activity.get()).toHaveLength(0)
+
+    // Reconnect: alert-3 was raised during the outage.
+    emit('alert.snapshot', [alert('alert-1', 'A1B2C3'), alert('alert-2', 'D4E5F6'), alert('alert-3', 'C0FFEE')])
+
+    const activity = stores.activity.get()
+    expect(activity).toHaveLength(1)
+    expect(activity[0]).toContain('ALERT C0FFEE')
+    expect(stores.alerts.get().map((item) => item.id)).toContain('alert-3')
+  })
+
   it('merges aircraft batches into the snapshot', () => {
     const { stores, emit } = setup()
     emit('aircraft.snapshot', [track('A00000', 1000)])

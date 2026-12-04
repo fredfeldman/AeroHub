@@ -5,7 +5,7 @@ import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardwa
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
-import { applyAlert, describeAlertAircraft, sortAlerts } from '../features/alerts/alerts.ts'
+import { applyAlert, describeAlertAircraft, newlyActiveAlerts, sortAlerts } from '../features/alerts/alerts.ts'
 import { notifyAlertRaised } from '../features/alerts/notifications.ts'
 import { soundAlertRaised } from '../features/alerts/sound.ts'
 import type {
@@ -113,12 +113,24 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<FeederDiagnostic>('feeder.diagnostic', (diagnostic) =>
     stores.feederDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortFeederDiagnostics, RECENT_DIAGNOSTICS)))
 
-  handle<AircraftAlert[]>('alert.snapshot', (snapshot) => stores.alerts.set(sortAlerts(snapshot)))
-  handle<AircraftAlert>('alert.raised', (alert) => {
-    stores.alerts.set((current) => applyAlert(current, alert))
+  const announceAlert = (alert: AircraftAlert) => {
     logActivity(stores, `ALERT ${describeAlertAircraft(alert)}: ${alert.description}`)
     notifyAlertRaised(alert)
     soundAlertRaised(alert)
+  }
+
+  // The first snapshot only confirms what the page loaded. After a reconnect, an alert the
+  // console hasn't seen was raised while it was disconnected, so it still needs announcing.
+  let alertSnapshotSeen = false
+  handle<AircraftAlert[]>('alert.snapshot', (snapshot) => {
+    const missed = alertSnapshotSeen ? newlyActiveAlerts(stores.alerts.get(), snapshot) : []
+    alertSnapshotSeen = true
+    stores.alerts.set(sortAlerts(snapshot))
+    missed.forEach(announceAlert)
+  })
+  handle<AircraftAlert>('alert.raised', (alert) => {
+    stores.alerts.set((current) => applyAlert(current, alert))
+    announceAlert(alert)
   })
   handle<AircraftAlert>('alert.cleared', (alert) => stores.alerts.set((current) => applyAlert(current, alert)))
 
