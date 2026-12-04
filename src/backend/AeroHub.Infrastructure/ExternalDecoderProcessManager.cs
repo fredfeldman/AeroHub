@@ -443,9 +443,20 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         using var flushStop = new CancellationTokenSource();
         var flush = FlushCountersAsync(processId, output, flushStop.Token);
 
-        while (await process.StandardOutput.ReadLineAsync() is { } line)
+        try
         {
-            await HandleOutputLineAsync(processId, line, output, token);
+            while (await process.StandardOutput.ReadLineAsync() is { } line)
+            {
+                await HandleOutputLineAsync(processId, line, output, token);
+            }
+        }
+        catch
+        {
+            // Nothing reads the decoder's output after this, so it must not outlive the
+            // failure: left running it would hold the SDR and block the restarted copy.
+            running.Kill();
+            await flushStop.CancelAsync();
+            throw;
         }
 
         await process.WaitForExitAsync();
@@ -603,15 +614,14 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             return;
         }
 
-        lock (_gate)
+        _settingsStore.UpdateSettings(current => current with
         {
-            var current = _settingsStore.GetSettings();
-            var others = (current.ExternalDecoders ?? []).Where(entry => !string.Equals(entry.ProcessId, processId, StringComparison.OrdinalIgnoreCase));
-            _settingsStore.UpdateSettings(current with
-            {
-                ExternalDecoders = [.. others, new ExternalDecoderSettings(processId, executablePath, arguments, autoStart)],
-            });
-        }
+            ExternalDecoders =
+            [
+                .. (current.ExternalDecoders ?? []).Where(entry => !string.Equals(entry.ProcessId, processId, StringComparison.OrdinalIgnoreCase)),
+                new ExternalDecoderSettings(processId, executablePath, arguments, autoStart),
+            ],
+        });
     }
 
     private void AddScenarioDiagnostic(string processId, string scenario)

@@ -132,6 +132,39 @@ public sealed class ExternalDecoderProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task A_decoder_whose_output_handling_fails_is_killed_before_the_restart()
+    {
+        File.WriteAllLines(Path.Combine(_directory, "frames.ndjson"), [DumpDecoderJsonAdapterTests.HfdlAcarsFrame]);
+        var executable = WriteFakeDecoder("dumphfdl", keepRunning: true);
+        using var manager = CreateManager(new ThrowingMessageBus());
+        var pids = new List<int>();
+        manager.ProcessStateChanged += (_, snapshot) =>
+        {
+            lock (pids)
+            {
+                if (snapshot.ProcessId is { } pid && !pids.Contains(pid))
+                {
+                    pids.Add(pid);
+                }
+            }
+        };
+
+        await manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(executable, string.Empty));
+        await WaitUntil(() => { lock (pids) { return pids.Count >= 2; } });
+
+        int first;
+
+        lock (pids)
+        {
+            first = pids[0];
+        }
+
+        Assert.Contains(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_CRASH" && diagnostic.Message.Contains("subscriber failed"));
+        await WaitUntil(() => HasExited(first));
+        await manager.StopAsync("dumphfdl");
+    }
+
+    [Fact]
     public async Task Only_the_named_decoder_executable_can_be_launched()
     {
         using var manager = CreateManager(new InMemoryMessageBus());
@@ -187,6 +220,30 @@ public sealed class ExternalDecoderProcessTests : IDisposable
         ]);
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
+    }
+
+    private static bool HasExited(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>A bus whose subscriber fails, so every published frame throws.</summary>
+    private sealed class ThrowingMessageBus : IMessageBus
+    {
+        public event EventHandler<NormalizedAviationMessage>? MessageReceived { add { } remove { } }
+
+        public ValueTask PublishAsync(NormalizedAviationMessage message, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("subscriber failed");
+
+        public IReadOnlyList<NormalizedAviationMessage> GetRecent(int limit) => [];
     }
 
     private static async Task WaitUntil(Func<bool> condition)

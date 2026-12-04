@@ -94,11 +94,8 @@ public sealed class SyntheticWefaxReplayService : IWefaxReplayService
 
         if (_settingsStore is not null)
         {
-            var current = _settingsStore.GetSettings();
-            _settingsStore.UpdateSettings(current with
-            {
-                Wefax = new WefaxDecoderSettings(_isInverted, _slantCorrection, _state.Ioc, _state.LineRateRpm)
-            });
+            var wefax = new WefaxDecoderSettings(_isInverted, _slantCorrection, _state.Ioc, _state.LineRateRpm);
+            _settingsStore.UpdateSettings(current => current with { Wefax = wefax });
         }
 
         StateChanged?.Invoke(this, GetState());

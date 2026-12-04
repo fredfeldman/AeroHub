@@ -148,11 +148,17 @@ public class Dump1090NetworkImportManagerTests
 
         public DecoderSettings GetSettings() => _settings;
 
-        public DecoderSettings UpdateSettings(DecoderSettings settings)
+        public DecoderSettings UpdateSettings(DecoderSettings settings) => UpdateSettings(_ => settings);
+
+        public DecoderSettings UpdateSettings(Func<DecoderSettings, DecoderSettings> update)
         {
-            _settings = settings;
-            SettingsChanged?.Invoke(this, settings);
-            return settings;
+            lock (this)
+            {
+                _settings = update(_settings);
+            }
+
+            SettingsChanged?.Invoke(this, _settings);
+            return _settings;
         }
     }
 

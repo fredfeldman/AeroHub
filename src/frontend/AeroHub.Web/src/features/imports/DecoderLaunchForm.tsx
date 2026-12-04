@@ -24,7 +24,9 @@ export function DecoderLaunchForm({
 }) {
   const [executablePath, setExecutablePath] = useState(process.executablePath ?? process.id)
   const [argumentsText, setArgumentsText] = useState(process.arguments ?? '')
-  const isRunning = process.processId !== undefined || process.state === 'Starting'
+  // Degraded without a pid is the wait before an automatic restart: the decoder is still
+  // supervised, so it needs Stop (Start would be refused as "already running").
+  const isRunning = process.processId !== undefined || process.state === 'Starting' || process.state === 'Degraded'
 
   return (
     <form

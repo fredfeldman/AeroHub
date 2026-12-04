@@ -373,16 +373,17 @@ public sealed class FeederManager : IFeederManager, IDisposable
             return;
         }
 
+        List<FeederSettings> feederSettings;
+
         lock (_gate)
         {
-            var current = _settingsStore.GetSettings();
-            var feederSettings = _feeders.Values
+            feederSettings = _feeders.Values
                 .Where(feeder => feeder.IsAvailable)
                 .Select(feeder => new FeederSettings(feeder.Id, feeder.Host ?? string.Empty, feeder.Port, feeder.StationId ?? string.Empty, AutoStart: _outputs.ContainsKey(feeder.Id)))
                 .ToList();
-
-            _settingsStore.UpdateSettings(current with { Feeders = feederSettings });
         }
+
+        _settingsStore.UpdateSettings(current => current with { Feeders = feederSettings });
     }
 
     private void AddDiagnostic(string feederId, string severity, string code, string message)

@@ -105,4 +105,20 @@ public class SettingsStoreTests
             }
         }
     }
+
+    [Fact]
+    public async Task Concurrent_section_updates_do_not_overwrite_each_other()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var store = new JsonSettingsStore(testDirectory.Path);
+        var updates = Enumerable.Range(1, 40).Select(index => Task.Run(() => store.UpdateSettings(current => current with
+        {
+            ExternalDecoders = [.. current.ExternalDecoders ?? [], new ExternalDecoderSettings($"decoder-{index}", "x", string.Empty)],
+        })));
+
+        await Task.WhenAll(updates);
+
+        Assert.Equal(40, store.GetSettings().ExternalDecoders!.Count);
+        Assert.Equal(40, new JsonSettingsStore(testDirectory.Path).GetSettings().ExternalDecoders!.Count);
+    }
 }

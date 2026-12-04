@@ -718,18 +718,22 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             return;
         }
 
-        var current = _settingsStore.GetSettings();
-        var sourceSettingsList = _sources.Values.Select(s => new HardwareSourceSettings(
-            s.Id,
-            s.Metrics.TunedFrequencyMHz,
-            s.Metrics.ConfiguredSampleRateHz,
-            0.0,
-            false,
-            ParseEndpoint(s.Endpoint).Host,
-            ParseEndpoint(s.Endpoint).Port
-        )).ToList();
+        List<HardwareSourceSettings> sourceSettingsList;
 
-        _settingsStore.UpdateSettings(current with { HardwareSources = sourceSettingsList });
+        lock (_gate)
+        {
+            sourceSettingsList = _sources.Values.Select(s => new HardwareSourceSettings(
+                s.Id,
+                s.Metrics.TunedFrequencyMHz,
+                s.Metrics.ConfiguredSampleRateHz,
+                0.0,
+                false,
+                ParseEndpoint(s.Endpoint).Host,
+                ParseEndpoint(s.Endpoint).Port
+            )).ToList();
+        }
+
+        _settingsStore.UpdateSettings(current => current with { HardwareSources = sourceSettingsList });
     }
 
     private void AddDiagnostic(string sourceId, string severity, string code, string message)
