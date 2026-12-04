@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AircraftAlert, AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
-import { registerHubHandlers, restartDelayMs } from './hubClient.ts'
+import { registerHubHandlers, requestAllSnapshots, restartDelayMs } from './hubClient.ts'
 import { createLiveStores } from './liveStores.ts'
 
 function setup() {
@@ -33,31 +33,43 @@ function alert(id: string, aircraftIdentifier: string): AircraftAlert {
 }
 
 describe('registerHubHandlers', () => {
-  it('announces alerts raised while disconnected, but not those the page already had', () => {
+  it('announces alerts raised while loading or disconnected, but not those the console already had', () => {
     const { stores, emit } = setup()
+    // The startup load returned alert-1.
     stores.alerts.set([alert('alert-1', 'A1B2C3')])
+    stores.alertsKnown.set(true)
 
-    // First connect: the snapshot only confirms what the page loaded.
+    // First connect: alert-2 was raised between the startup load and the hub connecting.
     emit('alert.snapshot', [alert('alert-1', 'A1B2C3'), alert('alert-2', 'D4E5F6')])
-    expect(stores.activity.get()).toHaveLength(0)
+    expect(stores.activity.get()).toHaveLength(1)
+    expect(stores.activity.get()[0]).toContain('ALERT D4E5F6')
 
     // Reconnect: alert-3 was raised during the outage.
     emit('alert.snapshot', [alert('alert-1', 'A1B2C3'), alert('alert-2', 'D4E5F6'), alert('alert-3', 'C0FFEE')])
 
     const activity = stores.activity.get()
-    expect(activity).toHaveLength(1)
+    expect(activity).toHaveLength(2)
     expect(activity[0]).toContain('ALERT C0FFEE')
     expect(stores.alerts.get().map((item) => item.id)).toContain('alert-3')
   })
 
-  it('does not re-announce an ongoing emergency that a backend restart gave a new id', () => {
+  it('does not announce the first snapshot when the startup load had no alert list', () => {
+    const { stores, emit } = setup()
+
+    emit('alert.snapshot', [alert('alert-1', 'A1B2C3')])
+
+    expect(stores.activity.get()).toHaveLength(0)
+    expect(stores.alertsKnown.get()).toBe(true)
+  })
+
+  it('announces an emergency that ended and began again during an outage', () => {
     const { stores, emit } = setup()
     emit('alert.snapshot', [alert('alert-100-1', 'A1B2C3')])
 
-    emit('alert.snapshot', [alert('alert-200-1', 'A1B2C3')])
+    emit('alert.snapshot', [alert('alert-100-2', 'A1B2C3')])
 
-    expect(stores.activity.get()).toHaveLength(0)
-    expect(stores.alerts.get().map((item) => item.id)).toEqual(['alert-200-1'])
+    expect(stores.activity.get()).toHaveLength(1)
+    expect(stores.alerts.get().map((item) => item.id)).toEqual(['alert-100-2'])
   })
 
   it('merges aircraft batches into the snapshot', () => {
@@ -116,5 +128,28 @@ describe('registerHubHandlers', () => {
 describe('restartDelayMs', () => {
   it('backs off from 2 s to a 30 s ceiling', () => {
     expect([0, 1, 2, 3, 4, 5, 10].map(restartDelayMs)).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000])
+  })
+})
+
+describe('requestAllSnapshots', () => {
+  it('asks for alerts first and carries on past a failing request', async () => {
+    const asked: string[] = []
+    await requestAllSnapshots(async (method) => {
+      asked.push(method)
+      if (method === 'GetRecentMessages') throw new Error('hub method failed')
+    }, () => true)
+
+    expect(asked[0]).toBe('GetAlerts')
+    expect(asked).toContain('GetSettings')
+    expect(asked.length).toBeGreaterThan(10)
+  })
+
+  it('stops once the connection is gone', async () => {
+    const asked: string[] = []
+    await requestAllSnapshots(async (method) => {
+      asked.push(method)
+    }, () => asked.length < 2)
+
+    expect(asked).toEqual(['GetAlerts', 'GetAircraftTracks'])
   })
 })

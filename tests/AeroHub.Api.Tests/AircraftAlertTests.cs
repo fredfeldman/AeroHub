@@ -213,6 +213,77 @@ public sealed class AircraftAlertMonitorTests : IDisposable
         Assert.Empty(_raised);
     }
 
+    [Fact]
+    public void An_ongoing_emergency_keeps_its_id_and_raise_time_across_a_restart()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "aerohub-tests", Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            var records = new JsonlRecordStore(directory);
+            var tracks = new InMemoryAircraftTrackStore(_clock, records);
+            AircraftAlert before;
+            using (var monitor = new AircraftAlertMonitor(_clock, tracks, recordStore: records))
+            {
+                tracks.Upsert(FeederTestTracks.Create("A1B2C3", _clock.UtcNow, "AAL123") with { Squawk = "7700" });
+                tracks.Upsert(FeederTestTracks.Create("D4E5F6", _clock.UtcNow) with { Squawk = "7600" });
+                tracks.Upsert(FeederTestTracks.Create("D4E5F6", _clock.UtcNow.AddSeconds(1)) with { Squawk = "1200" });
+                before = monitor.GetAlerts().Single(alert => alert.IsActive);
+            }
+
+            _clock.UtcNow += TimeSpan.FromMinutes(1);
+            var reopened = new JsonlRecordStore(directory);
+            using var restarted = new AircraftAlertMonitor(_clock, new InMemoryAircraftTrackStore(_clock, reopened), recordStore: reopened);
+
+            var after = restarted.GetAlerts();
+            var active = Assert.Single(after, alert => alert.IsActive);
+            Assert.Equal(before.Id, active.Id);
+            Assert.Equal(before.RaisedAtUtc, active.RaisedAtUtc);
+            var cleared = Assert.Single(after, alert => !alert.IsActive);
+            Assert.Equal("D4E5F6", cleared.AircraftIdentifier);
+            Assert.Equal(AircraftAlertMonitor.ClearedReportedNormal, cleared.ClearedReason);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void A_saved_alert_for_an_aircraft_no_longer_heard_ends_at_startup()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "aerohub-tests", Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            var records = new JsonlRecordStore(directory);
+            records.SaveAlerts([new AircraftAlert("alert-1-1", "A1B2C3", "emergency", "Critical", "Squawk 7700: general emergency", "7700", null, null, null, null, null, null, _clock.UtcNow.AddHours(-3), _clock.UtcNow.AddHours(-2))]);
+
+            using var monitor = new AircraftAlertMonitor(_clock, new InMemoryAircraftTrackStore(_clock), recordStore: records);
+
+            var alert = Assert.Single(monitor.GetAlerts());
+            Assert.False(alert.IsActive);
+            Assert.Equal(AircraftAlertMonitor.ClearedNotHeard, alert.ClearedReason);
+            Assert.False(Assert.Single(records.GetSavedAlerts()).IsActive);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     private void Report(string hex, string? squawk, int seconds, string? callsign = null, double latitude = 33.1041)
     {
         var updatedAt = _clock.UtcNow.AddSeconds(seconds);

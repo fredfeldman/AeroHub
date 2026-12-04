@@ -36,4 +36,15 @@ public interface IRecordStore
     StorageRetentionResult ApplyRetention(StorageRetentionPolicy policy, DateTimeOffset utcNow);
 
     StorageExportResult ExportSnapshot(string exportName, DateTimeOffset exportedAtUtc);
+
+    /// <summary>
+    /// Replaces the saved alerts (active and recently cleared), so an ongoing emergency keeps
+    /// its id and raise time across a restart. Stores that don't keep alerts ignore it.
+    /// </summary>
+    void SaveAlerts(IReadOnlyList<AircraftAlert> alerts)
+    {
+    }
+
+    /// <summary>The alerts last passed to <see cref="SaveAlerts"/>, or none.</summary>
+    IReadOnlyList<AircraftAlert> GetSavedAlerts() => [];
 }

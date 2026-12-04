@@ -70,6 +70,32 @@ public class DataIntegrityTests
     }
 
     [Fact]
+    public void Saved_alerts_come_back_in_order_from_both_stores()
+    {
+        using var directory = new TemporaryDirectory();
+        var at = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        AircraftAlert[] alerts =
+        [
+            new("alert-1-2", "A1B2C3", "emergency", "Critical", "Squawk 7700: general emergency", "7700", null, "AAL123", null, 33.1, -96.7, 9000, at, at.AddMinutes(5)),
+            new("alert-1-1", "D4E5F6", "radio-failure", "Warning", "Squawk 7600: radio failure", "7600", null, null, null, null, null, null, at, at, at.AddMinutes(1), "reported-normal"),
+        ];
+        var databasePath = Path.Combine(directory.Path, "aerohub.db");
+        var jsonlPath = Path.Combine(directory.Path, "jsonl");
+
+        using (var sqlite = new SqliteRecordStore(databasePath))
+        {
+            sqlite.SaveAlerts(alerts);
+            sqlite.SaveAlerts(alerts);
+        }
+
+        new JsonlRecordStore(jsonlPath).SaveAlerts(alerts);
+
+        using var reopened = new SqliteRecordStore(databasePath);
+        Assert.Equal(alerts, reopened.GetSavedAlerts());
+        Assert.Equal(alerts, new JsonlRecordStore(jsonlPath).GetSavedAlerts());
+    }
+
+    [Fact]
     public void The_jsonl_store_also_replaces_a_track_saved_with_the_same_time()
     {
         using var directory = new TemporaryDirectory();

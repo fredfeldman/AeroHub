@@ -116,6 +116,26 @@ public sealed class FeederManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reader_connecting_after_the_last_position_gets_only_the_squawk_when_it_changes()
+    {
+        // The position is heard while no feeder runs; then a reader connects and the squawk changes.
+        Assert.True(_tracks.Upsert(FeederTestTracks.Create("A1B2C3", DateTimeOffset.UtcNow, callsign: "AAL123") with { Squawk = "1200" }));
+
+        var port = FakeRtlTcpServer.FreePort();
+        await _manager.StartFeederAsync(new FeederStartRequest(FeederManager.SbsServerId, "127.0.0.1", port));
+        using var reader = new TcpClient();
+        await reader.ConnectAsync(IPAddress.Loopback, port);
+        await WaitUntil(() => _manager.GetDiagnostics(20).Any(diagnostic => diagnostic.Code == "FEEDER_CLIENT_CONNECTED"));
+
+        Assert.True(_tracks.UpdateStatus("A1B2C3", "7600", null));
+        var received = await ReadLinesAsync(reader, 1);
+
+        Assert.StartsWith("MSG,6,1,1,A1B2C3,", received[0]);
+        Assert.Contains(",7600,", received[0]);
+        await WaitUntil(() => Feeder(FeederManager.SbsServerId) is { FramesSent: 1 });
+    }
+
+    [Fact]
     public async Task The_outbound_push_connects_and_sends_track_updates()
     {
         var receiver = new TcpListener(IPAddress.Loopback, 0);

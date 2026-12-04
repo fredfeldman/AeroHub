@@ -276,27 +276,26 @@ public sealed class FeederManager : IFeederManager, IDisposable
 
         lock (_gate)
         {
+            // Kept even with no output running, so a reader that connects later isn't sent an
+            // old position as new when only the squawk changes.
+            statusOnly = _lastPositionSentAt.TryGetValue(track.AircraftIdentifier, out var lastSentAt) && track.UpdatedAtUtc <= lastSentAt;
+
+            if (!statusOnly)
+            {
+                if (_lastPositionSentAt.Count >= MaximumRememberedAircraft && !_lastPositionSentAt.ContainsKey(track.AircraftIdentifier))
+                {
+                    ForgetOldestPositions();
+                }
+
+                _lastPositionSentAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
+            }
+
             if (_outputs.Count == 0)
             {
                 return;
             }
 
             outputs = [.. _outputs.Values];
-            statusOnly = _lastPositionSentAt.TryGetValue(track.AircraftIdentifier, out var lastSentAt) && track.UpdatedAtUtc <= lastSentAt;
-
-            if (!statusOnly)
-            {
-                if (_lastPositionSentAt.Count >= MaximumRememberedAircraft)
-                {
-                    var cutoff = _clock.UtcNow - TimeSpan.FromHours(1);
-                    foreach (var key in _lastPositionSentAt.Where(pair => pair.Value < cutoff).Select(pair => pair.Key).ToArray())
-                    {
-                        _lastPositionSentAt.Remove(key);
-                    }
-                }
-
-                _lastPositionSentAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
-            }
         }
 
         var lines = SbsFormatter.FormatTrack(track, _clock.UtcNow, statusOnly);
@@ -311,6 +310,19 @@ public sealed class FeederManager : IFeederManager, IDisposable
         foreach (var output in outputs)
         {
             output.Send(chunk);
+        }
+    }
+
+    /// <summary>
+    /// Drops the older half of the remembered position times. Halving rather than removing one
+    /// keeps the sort rare: it runs once per <see cref="MaximumRememberedAircraft"/>/2 new aircraft.
+    /// Forgetting an aircraft only means its next status-only change resends its last position.
+    /// </summary>
+    private void ForgetOldestPositions()
+    {
+        foreach (var key in _lastPositionSentAt.OrderBy(pair => pair.Value).Take(_lastPositionSentAt.Count / 2).Select(pair => pair.Key).ToArray())
+        {
+            _lastPositionSentAt.Remove(key);
         }
     }
 

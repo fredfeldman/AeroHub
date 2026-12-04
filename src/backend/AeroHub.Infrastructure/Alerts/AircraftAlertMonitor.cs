@@ -20,6 +20,7 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
     private readonly IClock _clock;
     private readonly IAircraftTrackStore _trackStore;
     private readonly ISettingsStore? _settingsStore;
+    private readonly IRecordStore? _recordStore;
     private readonly object _gate = new();
 
     // Held while working out a change and publishing it, so subscribers always see an alert's
@@ -33,18 +34,27 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
     private readonly string _idPrefix;
     private int _sequence;
 
-    public AircraftAlertMonitor(IClock clock, IAircraftTrackStore trackStore, ISettingsStore? settingsStore = null)
+    public AircraftAlertMonitor(IClock clock, IAircraftTrackStore trackStore, ISettingsStore? settingsStore = null, IRecordStore? recordStore = null)
     {
         _clock = clock;
         _trackStore = trackStore;
         _settingsStore = settingsStore;
+        _recordStore = recordStore;
         _idPrefix = clock.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        // Alerts from before a restart keep their ids and raise times, so consoles don't take an
+        // ongoing emergency for a new one and the banner still says when it began.
+        RestoreSavedAlerts();
 
         // Tracks restored after a restart don't raise TrackUpdated; pick up any emergency they carry.
         foreach (var track in _trackStore.GetCurrentTracks().Where(track => !track.IsStale))
         {
             Observe(ToReport(track));
         }
+
+        // A saved alert for an aircraft that has since gone quiet ends now, not 30 s from now.
+        ClearSilentAircraft();
+        SaveAlerts();
 
         _trackStore.TrackUpdated += OnTrackUpdated;
         _ = WatchForSilenceAsync(_disposed.Token);
@@ -76,6 +86,11 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
                 {
                     cleared.Add(ClearLocked(alert, ClearedNotHeard));
                 }
+            }
+
+            if (cleared.Count > 0)
+            {
+                SaveAlerts();
             }
 
             foreach (var alert in cleared)
@@ -151,6 +166,11 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
                 }
             }
 
+            if (cleared is not null || raised is not null)
+            {
+                SaveAlerts();
+            }
+
             if (cleared is not null)
             {
                 AlertCleared?.Invoke(this, cleared);
@@ -170,6 +190,59 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
     }
 
     private void OnTrackUpdated(object? sender, AircraftTrackSnapshot track) => Observe(ToReport(track));
+
+    private void RestoreSavedAlerts()
+    {
+        if (_recordStore is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<AircraftAlert> saved;
+
+        try
+        {
+            saved = _recordStore.GetSavedAlerts();
+        }
+        catch (Exception)
+        {
+            // Unreadable saved alerts: start fresh; the tracks still raise any ongoing emergency.
+            return;
+        }
+
+        lock (_gate)
+        {
+            foreach (var alert in saved)
+            {
+                if (alert.IsActive)
+                {
+                    _active.TryAdd(alert.AircraftIdentifier, alert);
+                }
+                else if (_cleared.Count < ClearedHistory)
+                {
+                    _cleared.AddLast(alert);
+                }
+            }
+        }
+    }
+
+    /// <summary>Called with the publish gate held, so saves happen in the order changes do.</summary>
+    private void SaveAlerts()
+    {
+        if (_recordStore is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _recordStore.SaveAlerts(GetAlerts());
+        }
+        catch (Exception)
+        {
+            // Saving is best effort: a full disk must not stop alerts reaching the consoles.
+        }
+    }
 
     private static AircraftStatusReport ToReport(AircraftTrackSnapshot track) => new(
         track.AircraftIdentifier,
@@ -205,6 +278,16 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
             while (await timer.WaitForNextTickAsync(token))
             {
                 ClearSilentAircraft();
+
+                // Keep the saved last-heard times current, so a restart doesn't end an alert
+                // for an aircraft that is still being heard.
+                lock (_publishGate)
+                {
+                    if (GetAlerts().Any(alert => alert.IsActive))
+                    {
+                        SaveAlerts();
+                    }
+                }
             }
         }
         catch (OperationCanceledException)

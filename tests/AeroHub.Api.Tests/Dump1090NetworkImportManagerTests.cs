@@ -93,6 +93,42 @@ public class Dump1090NetworkImportManagerTests
         Assert.Null(stalePosition.Latitude);
     }
 
+    [Fact]
+    public async Task A_new_position_with_a_new_squawk_is_one_track_update()
+    {
+        const string payload = """
+        {
+          "now": 0,
+          "aircraft": [
+            { "hex": "a1b2c3", "flight": "AAL123", "lat": 44.2, "lon": -93.2, "seen_pos": 0.2, "seen": 0.2, "squawk": "7700" }
+          ]
+        }
+        """;
+
+        var clock = new TestClock();
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        trackStore.Upsert(FeederTestTracks.Create("A1B2C3", clock.UtcNow.AddSeconds(-10), "AAL123") with { Squawk = "1200" });
+        using var monitor = new AeroHub.Infrastructure.Alerts.AircraftAlertMonitor(clock, trackStore);
+        var updates = new List<AircraftTrackSnapshot>();
+        trackStore.TrackUpdated += (_, track) => updates.Add(track);
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler(payload)), clock, trackStore, new NullAircraftRegistryLookup(), alertMonitor: monitor);
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.50.146", 8080, "/data/aircraft.json", 3600));
+
+        for (var i = 0; i < 50 && manager.GetStatus().LastPolledAtUtc is null; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await manager.DisconnectAsync();
+
+        var update = Assert.Single(updates);
+        Assert.Equal("7700", update.Squawk);
+        Assert.Equal(44.2, update.Latitude);
+        Assert.Equal("emergency", Assert.Single(monitor.GetAlerts()).Kind);
+    }
+
     [Theory]
     [InlineData("192.168.50.146", 8080, "/data/aircraft.json", "http://192.168.50.146:8080/data/aircraft.json")]
     [InlineData("piaware.local", 80, null, "http://piaware.local/data/aircraft.json")]

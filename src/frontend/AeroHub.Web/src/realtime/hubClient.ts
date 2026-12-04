@@ -119,12 +119,12 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
     soundAlertRaised(alert)
   }
 
-  // The first snapshot only confirms what the page loaded. After a reconnect, an alert the
-  // console hasn't seen was raised while it was disconnected, so it still needs announcing.
-  let alertSnapshotSeen = false
+  // Once the console holds the alert list (from the startup load or an earlier snapshot), an
+  // active alert it hasn't seen was raised while it was loading or disconnected, so it still
+  // needs announcing. Without a list (the startup load failed) everything would look new.
   handle<AircraftAlert[]>('alert.snapshot', (snapshot) => {
-    const missed = alertSnapshotSeen ? newlyActiveAlerts(stores.alerts.get(), snapshot) : []
-    alertSnapshotSeen = true
+    const missed = stores.alertsKnown.get() ? newlyActiveAlerts(stores.alerts.get(), snapshot) : []
+    stores.alertsKnown.set(true)
     stores.alerts.set(sortAlerts(snapshot))
     missed.forEach(announceAlert)
   })
@@ -144,6 +144,45 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
  */
 export function restartDelayMs(attempt: number): number {
   return Math.min(30_000, 2_000 * 2 ** attempt)
+}
+
+/** Hub methods that send a snapshot, in the order a (re)connected console asks for them. Exported for tests. */
+export const SNAPSHOT_REQUESTS: ReadonlyArray<readonly [method: string, ...args: number[]]> = [
+  ['GetAlerts'],
+  ['GetAircraftTracks'],
+  ['GetRecentMessages', 50],
+  ['GetRecentImportDiagnostics', 50],
+  ['GetStreamMetrics'],
+  ['GetRemoteIdObservations', 100],
+  ['GetSondeTracks'],
+  ['GetExternalDecoderProcesses'],
+  ['GetExternalDecoderDiagnostics', 50],
+  ['GetWefaxState'],
+  ['GetHardwareSources'],
+  ['GetHardwareSourceDiagnostics', 50],
+  ['GetDump1090Status'],
+  ['GetDump1090Diagnostics', 50],
+  ['GetFeeders'],
+  ['GetFeederDiagnostics', 50],
+  ['GetSettings'],
+]
+
+/**
+ * Asks for every snapshot, alerts and aircraft first, each request on its own: one failing hub
+ * method must not stop the console catching up on the emergencies it missed. Exported for tests.
+ */
+export async function requestAllSnapshots(invoke: (method: string, ...args: number[]) => Promise<unknown>, isConnected: () => boolean) {
+  for (const [method, ...args] of SNAPSHOT_REQUESTS) {
+    if (!isConnected()) {
+      return
+    }
+
+    try {
+      await invoke(method, ...args)
+    } catch {
+      // That panel keeps its last data until the next reconnect; the rest still refresh.
+    }
+  }
 }
 
 /** Connects to the hub, feeds the stores, and requests snapshots on (re)connect. Returns a disposer. */
@@ -195,25 +234,11 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
     }, restartDelayMs(restartAttempt++))
   }
 
-  async function requestSnapshots() {
-    await connection.invoke('GetRecentMessages', 50)
-    await connection.invoke('GetRecentImportDiagnostics', 50)
-    await connection.invoke('GetStreamMetrics')
-    await connection.invoke('GetAircraftTracks')
-    await connection.invoke('GetRemoteIdObservations', 100)
-    await connection.invoke('GetSondeTracks')
-    await connection.invoke('GetExternalDecoderProcesses')
-    await connection.invoke('GetExternalDecoderDiagnostics', 50)
-    await connection.invoke('GetWefaxState')
-    await connection.invoke('GetHardwareSources')
-    await connection.invoke('GetHardwareSourceDiagnostics', 50)
-    await connection.invoke('GetDump1090Status')
-    await connection.invoke('GetDump1090Diagnostics', 50)
-    await connection.invoke('GetFeeders')
-    await connection.invoke('GetFeederDiagnostics', 50)
-    await connection.invoke('GetSettings')
-    await connection.invoke('GetAlerts')
-  }
+  const requestSnapshots = () =>
+    requestAllSnapshots(
+      (method, ...args) => connection.invoke(method, ...args),
+      () => connection.state === HubConnectionState.Connected,
+    )
 
   async function start() {
     try {

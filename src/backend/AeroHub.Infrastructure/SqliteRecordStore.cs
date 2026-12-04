@@ -159,6 +159,11 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 payload TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_sonde_positions_serial ON sonde_positions(serial, recorded_at_utc);
+
+            CREATE TABLE IF NOT EXISTS aircraft_alerts (
+                position INTEGER PRIMARY KEY,
+                payload TEXT NOT NULL
+            );
             """;
         command.ExecuteNonQuery();
     }
@@ -241,6 +246,43 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
             command.Parameters.AddWithValue("@cutoff", ToStorageTime(utcNow - staleAfter));
 
             return ReadPayloads<AircraftTrackSnapshot>(command);
+        }
+    }
+
+    public void SaveAlerts(IReadOnlyList<AircraftAlert> alerts)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+
+            using (var clear = _connection.CreateCommand())
+            {
+                clear.Transaction = transaction;
+                clear.CommandText = "DELETE FROM aircraft_alerts;";
+                clear.ExecuteNonQuery();
+            }
+
+            for (var index = 0; index < alerts.Count; index++)
+            {
+                using var insert = _connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO aircraft_alerts (position, payload) VALUES (@position, @payload);";
+                insert.Parameters.AddWithValue("@position", index);
+                insert.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(alerts[index], _jsonOptions));
+                insert.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+        }
+    }
+
+    public IReadOnlyList<AircraftAlert> GetSavedAlerts()
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT payload FROM aircraft_alerts ORDER BY position;";
+            return ReadPayloads<AircraftAlert>(command);
         }
     }
 

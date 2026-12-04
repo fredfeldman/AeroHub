@@ -33,6 +33,11 @@ export type LiveStores = {
   aircraftTracks: Store<AircraftTrack[]>
   /** Emergency alerts: active ones first, then recently cleared. */
   alerts: Store<AircraftAlert[]>
+  /**
+   * True once the console holds the backend's alert list (from the startup load or a hub
+   * snapshot), so an active alert missing from it is new and needs announcing.
+   */
+  alertsKnown: Store<boolean>
   remoteIdObservations: Store<RemoteIdObservation[]>
   sondeTracks: Store<SondeTrack[]>
   externalProcesses: Store<ExternalDecoderProcess[]>
@@ -69,6 +74,7 @@ export function createLiveStores(): LiveStores {
     streamMetrics: createStore<StreamMetrics | null>(null),
     aircraftTracks: createStore<AircraftTrack[]>([]),
     alerts: createStore<AircraftAlert[]>([]),
+    alertsKnown: createStore(false),
     remoteIdObservations: createStore<RemoteIdObservation[]>([]),
     sondeTracks: createStore<SondeTrack[]>([]),
     externalProcesses: createStore<ExternalDecoderProcess[]>([]),
