@@ -36,10 +36,17 @@ export function applyAlert(current: AircraftAlert[], alert: AircraftAlert): Airc
   return sortAlerts([...current.filter((item) => item.id !== alert.id), alert])
 }
 
-/** Active alerts in a fresh snapshot that the console didn't know about (raised while it was disconnected). */
+/**
+ * Active alerts in a fresh snapshot that the console didn't know about (raised while it was
+ * disconnected). A backend restart re-raises ongoing emergencies under new ids, so an active
+ * alert for the same aircraft and kind also counts as known.
+ */
 export function newlyActiveAlerts(known: AircraftAlert[], snapshot: AircraftAlert[]): AircraftAlert[] {
   const knownIds = new Set(known.map((alert) => alert.id))
-  return snapshot.filter((alert) => alert.isActive && !knownIds.has(alert.id))
+  const knownEmergencies = new Set(known.filter((alert) => alert.isActive).map((alert) => `${alert.aircraftIdentifier}|${alert.kind}`))
+  return snapshot.filter(
+    (alert) => alert.isActive && !knownIds.has(alert.id) && !knownEmergencies.has(`${alert.aircraftIdentifier}|${alert.kind}`),
+  )
 }
 
 /** "AAL123 (N12345)", falling back to the ICAO address. */

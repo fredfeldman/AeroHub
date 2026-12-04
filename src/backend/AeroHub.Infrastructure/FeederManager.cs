@@ -18,6 +18,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
     public const string SbsOutboundId = "sbs-outbound";
     private const int MaximumDiagnostics = 200;
     private const string BeastUnavailable = "Beast output needs raw Mode S frames. AeroHub receives decoded tracks (dump1090 JSON, imports), so it can't produce Beast; use the SBS-1 feeders instead.";
+    private const int MaximumRememberedAircraft = 5000;
     private static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SnapshotMaximumAge = TimeSpan.FromMinutes(1);
 
@@ -28,6 +29,10 @@ public sealed class FeederManager : IFeederManager, IDisposable
     private readonly List<FeederDiagnostic> _diagnostics = [];
     private readonly Dictionary<string, FeederStatusSnapshot> _feeders = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SbsOutput> _outputs = new(StringComparer.OrdinalIgnoreCase);
+
+    // Position time last sent per aircraft: an update that doesn't move it on only changed the
+    // squawk, so only the squawk line goes out rather than the old position again.
+    private readonly Dictionary<string, DateTimeOffset> _lastPositionSentAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _disposed = new();
     private int _diagnosticSequence;
 
@@ -267,6 +272,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
     private void OnTrackUpdated(object? sender, AircraftTrackSnapshot track)
     {
         SbsOutput[] outputs;
+        bool statusOnly;
 
         lock (_gate)
         {
@@ -276,9 +282,24 @@ public sealed class FeederManager : IFeederManager, IDisposable
             }
 
             outputs = [.. _outputs.Values];
+            statusOnly = _lastPositionSentAt.TryGetValue(track.AircraftIdentifier, out var lastSentAt) && track.UpdatedAtUtc <= lastSentAt;
+
+            if (!statusOnly)
+            {
+                if (_lastPositionSentAt.Count >= MaximumRememberedAircraft)
+                {
+                    var cutoff = _clock.UtcNow - TimeSpan.FromHours(1);
+                    foreach (var key in _lastPositionSentAt.Where(pair => pair.Value < cutoff).Select(pair => pair.Key).ToArray())
+                    {
+                        _lastPositionSentAt.Remove(key);
+                    }
+                }
+
+                _lastPositionSentAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
+            }
         }
 
-        var lines = SbsFormatter.FormatTrack(track, _clock.UtcNow);
+        var lines = SbsFormatter.FormatTrack(track, _clock.UtcNow, statusOnly);
 
         if (lines.Count == 0)
         {

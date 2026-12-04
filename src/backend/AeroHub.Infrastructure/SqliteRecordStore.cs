@@ -219,7 +219,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 ON CONFLICT(aircraft_identifier) DO UPDATE SET
                     updated_at_utc = excluded.updated_at_utc,
                     payload = excluded.payload
-                WHERE aircraft_tracks.updated_at_utc < excluded.updated_at_utc;
+                WHERE aircraft_tracks.updated_at_utc <= excluded.updated_at_utc;
                 """;
             command.Parameters.AddWithValue("@id", track.AircraftIdentifier);
             command.Parameters.AddWithValue("@updatedAtUtc", ToStorageTime(track.UpdatedAtUtc));

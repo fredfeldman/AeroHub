@@ -47,6 +47,42 @@ public class DataIntegrityTests
     }
 
     [Fact]
+    public void A_squawk_change_at_the_same_position_time_is_saved_and_survives_a_restart()
+    {
+        using var directory = new TemporaryDirectory();
+        var databasePath = Path.Combine(directory.Path, "aerohub.db");
+        var heardAt = DateTimeOffset.UtcNow;
+        var clock = new FixedClock(heardAt);
+
+        using (var recordStore = new SqliteRecordStore(databasePath))
+        {
+            var tracks = new InMemoryAircraftTrackStore(clock, recordStore);
+            Assert.True(tracks.Upsert(CreateTrack("A1B2C3", heardAt) with { Squawk = "7700" }));
+
+            // The position stalls; the emergency ends.
+            Assert.True(tracks.UpdateStatus("A1B2C3", "1200", "none"));
+        }
+
+        using var reopened = new SqliteRecordStore(databasePath);
+        var restored = Assert.Single(new InMemoryAircraftTrackStore(clock, reopened).GetCurrentTracks());
+        Assert.Equal("1200", restored.Squawk);
+        Assert.Equal(heardAt, restored.UpdatedAtUtc);
+    }
+
+    [Fact]
+    public void The_jsonl_store_also_replaces_a_track_saved_with_the_same_time()
+    {
+        using var directory = new TemporaryDirectory();
+        var store = new JsonlRecordStore(directory.Path);
+        var at = DateTimeOffset.UtcNow;
+
+        Assert.True(store.SaveTrack(CreateTrack("A1B2C3", at) with { Squawk = "7700" }));
+        Assert.True(store.SaveTrack(CreateTrack("A1B2C3", at) with { Squawk = "1200" }));
+
+        Assert.Equal("1200", Assert.Single(store.GetCurrentTracks(at, TimeSpan.FromMinutes(15))).Squawk);
+    }
+
+    [Fact]
     public void Sqlite_compares_timestamps_with_different_offsets_as_moments_in_time()
     {
         using var directory = new TemporaryDirectory();

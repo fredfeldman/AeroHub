@@ -85,7 +85,8 @@ public sealed class JsonlRecordStore : IRecordStore
     {
         lock (_gate)
         {
-            if (_tracks.TryGetValue(track.AircraftIdentifier, out var existing) && existing.UpdatedAtUtc >= track.UpdatedAtUtc)
+            // An equal time is a status-only change (a new squawk at the same position) and replaces the record.
+            if (_tracks.TryGetValue(track.AircraftIdentifier, out var existing) && existing.UpdatedAtUtc > track.UpdatedAtUtc)
             {
                 return false;
             }

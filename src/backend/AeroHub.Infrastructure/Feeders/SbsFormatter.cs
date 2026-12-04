@@ -19,9 +19,11 @@ public static partial class SbsFormatter
 
     /// <summary>
     /// Lines for one track update, or none when the track isn't an ICAO-addressed aircraft
-    /// (Remote ID drones and sondes have no 24-bit address to report).
+    /// (Remote ID drones and sondes have no 24-bit address to report). With statusOnly (only
+    /// the squawk changed, the position is the one already sent) just the MSG,6 line, stamped
+    /// with the time it was heard rather than the old position time.
     /// </summary>
-    public static IReadOnlyList<string> FormatTrack(AircraftTrackSnapshot track, DateTimeOffset loggedAtUtc)
+    public static IReadOnlyList<string> FormatTrack(AircraftTrackSnapshot track, DateTimeOffset loggedAtUtc, bool statusOnly = false)
     {
         var hex = track.AircraftIdentifier.Trim().ToUpperInvariant();
 
@@ -34,6 +36,19 @@ public static partial class SbsFormatter
         var generatedAtUtc = track.UpdatedAtUtc.ToUniversalTime();
         loggedAtUtc = loggedAtUtc.ToUniversalTime();
         var isEmergency = AircraftAlertRules.Classify(track.Squawk, track.Emergency) is not null;
+
+        if (statusOnly)
+        {
+            if (AircraftAlertRules.NormalizeSquawk(track.Squawk) is { } statusSquawk)
+            {
+                var fields = NewLine(6, hex, loggedAtUtc, loggedAtUtc);
+                fields[17] = statusSquawk;
+                SetFlags(fields, isEmergency);
+                lines.Add(Join(fields));
+            }
+
+            return lines;
+        }
 
         if (!string.IsNullOrWhiteSpace(track.Callsign))
         {

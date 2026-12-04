@@ -104,6 +104,9 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             // The position and its time stay as they were; only the status is newer.
             updated = existing with { Squawk = squawk, Emergency = emergency };
             _tracks[aircraftIdentifier] = updated;
+
+            // Saved too, so a restart doesn't bring back the old squawk (and an ended emergency).
+            recordStore?.SaveTrack(updated);
         }
 
         TrackUpdated?.Invoke(this, updated);

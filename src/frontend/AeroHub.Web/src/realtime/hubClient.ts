@@ -138,6 +138,14 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<DecoderSettings>('settings.updated', (updated) => stores.decoderSettings.set(updated))
 }
 
+/**
+ * Wait before the nth restart (0-based) once SignalR's own reconnect has given up or the first
+ * connect failed: 2 s, 4 s, 8 s, 16 s, then every 30 s until the backend is back.
+ */
+export function restartDelayMs(attempt: number): number {
+  return Math.min(30_000, 2_000 * 2 ** attempt)
+}
+
 /** Connects to the hub, feeds the stores, and requests snapshots on (re)connect. Returns a disposer. */
 export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => void {
   let disposed = false
@@ -164,8 +172,28 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
   connection.onclose(() => {
     if (!disposed) {
       callbacks.onStateChange(HubConnectionState.Disconnected)
+      logActivity(stores, 'Live updates lost; retrying until the backend is back')
+      scheduleRestart()
     }
   })
+
+  // SignalR's automatic reconnect gives up after about 42 s. Without this, a longer backend
+  // outage (or one at page load) would leave the console without alerts until a reload.
+  let restartHandle: ReturnType<typeof setTimeout> | undefined
+  let restartAttempt = 0
+
+  function scheduleRestart() {
+    if (disposed || restartHandle !== undefined) {
+      return
+    }
+
+    restartHandle = setTimeout(() => {
+      restartHandle = undefined
+      if (!disposed && connection.state === HubConnectionState.Disconnected) {
+        void start()
+      }
+    }, restartDelayMs(restartAttempt++))
+  }
 
   async function requestSnapshots() {
     await connection.invoke('GetRecentMessages', 50)
@@ -196,11 +224,13 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
         return
       }
 
+      restartAttempt = 0
       callbacks.onStateChange(connection.state)
       await requestSnapshots()
     } catch {
-      if (!disposed) {
+      if (!disposed && connection.state === HubConnectionState.Disconnected) {
         callbacks.onStateChange(HubConnectionState.Disconnected)
+        scheduleRestart()
       }
     }
   }
@@ -213,6 +243,7 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
   return () => {
     disposed = true
     clearTimeout(startHandle)
+    clearTimeout(restartHandle)
     void connection.stop()
   }
 }

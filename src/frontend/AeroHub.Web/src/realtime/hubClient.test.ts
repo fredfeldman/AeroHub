@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AircraftAlert, AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
-import { registerHubHandlers } from './hubClient.ts'
+import { registerHubHandlers, restartDelayMs } from './hubClient.ts'
 import { createLiveStores } from './liveStores.ts'
 
 function setup() {
@@ -48,6 +48,16 @@ describe('registerHubHandlers', () => {
     expect(activity).toHaveLength(1)
     expect(activity[0]).toContain('ALERT C0FFEE')
     expect(stores.alerts.get().map((item) => item.id)).toContain('alert-3')
+  })
+
+  it('does not re-announce an ongoing emergency that a backend restart gave a new id', () => {
+    const { stores, emit } = setup()
+    emit('alert.snapshot', [alert('alert-100-1', 'A1B2C3')])
+
+    emit('alert.snapshot', [alert('alert-200-1', 'A1B2C3')])
+
+    expect(stores.activity.get()).toHaveLength(0)
+    expect(stores.alerts.get().map((item) => item.id)).toEqual(['alert-200-1'])
   })
 
   it('merges aircraft batches into the snapshot', () => {
@@ -100,5 +110,11 @@ describe('registerHubHandlers', () => {
     const frame = { bins: [1, 2, 3] }
     emit('spectrum.frame', frame)
     expect(stores.rf.getFrame()).toBe(frame)
+  })
+})
+
+describe('restartDelayMs', () => {
+  it('backs off from 2 s to a 30 s ceiling', () => {
+    expect([0, 1, 2, 3, 4, 5, 10].map(restartDelayMs)).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000])
   })
 })

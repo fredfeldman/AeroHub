@@ -39,6 +39,17 @@ public class SbsFormatterTests
     }
 
     [Fact]
+    public void A_status_only_update_sends_just_the_squawk_line_stamped_now()
+    {
+        var heardAt = UpdatedAt.AddMinutes(2);
+
+        var lines = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt, callsign: "AAL123") with { Squawk = "7600" }, heardAt, statusOnly: true);
+
+        var line = Assert.Single(lines);
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:07:06.789,2026/12/03,14:07:06.789,,,,,,,,7600,0,-1,0,0\r\n", line);
+    }
+
+    [Fact]
     public void Lines_stay_valid_csv_under_a_comma_decimal_culture()
     {
         var original = CultureInfo.CurrentCulture;
