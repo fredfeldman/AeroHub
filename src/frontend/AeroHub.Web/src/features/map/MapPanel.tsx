@@ -3,6 +3,8 @@ import { AIRCRAFT_CLASS_COLORS, ALL_AIRCRAFT_CLASSES, classifyAircraft } from '.
 import { AircraftListPanel } from '../aircraft/AircraftListPanel.tsx'
 import { exportTracksAsCsv, exportTracksAsGeoJson } from '../aircraft/export.ts'
 import { AlertBanner } from '../alerts/AlertBanner.tsx'
+import { AlertNotificationToggle } from '../alerts/AlertNotificationToggle.tsx'
+import { onNotificationShowAircraft } from '../alerts/notifications.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
 import type { AircraftClass } from '../../types.ts'
@@ -66,6 +68,9 @@ export function MapPanel() {
     return () => window.clearInterval(interval)
   }, [])
 
+  // Clicking a desktop notification selects that aircraft here.
+  useEffect(() => onNotificationShowAircraft(setSelectedAircraftId), [])
+
   function toggleClassFilter(aircraftClass: AircraftClass) {
     setClassFilter((current) =>
       current.includes(aircraftClass) ? current.filter((item) => item !== aircraftClass) : [...current, aircraftClass],
@@ -110,6 +115,7 @@ export function MapPanel() {
           <input type="checkbox" checked={positionOnlyFilter} onChange={(event) => setPositionOnlyFilter(event.target.checked)} />
           Position only
         </label>
+        <AlertNotificationToggle />
       </div>
       <div className="map-filters">
         <div className="map-class-filters" aria-label="Filter by aircraft class">

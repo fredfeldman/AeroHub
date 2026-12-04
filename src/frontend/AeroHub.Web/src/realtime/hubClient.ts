@@ -6,6 +6,7 @@ import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from 
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
 import { applyAlert, describeAlertAircraft, sortAlerts } from '../features/alerts/alerts.ts'
+import { notifyAlertRaised } from '../features/alerts/notifications.ts'
 import type {
   AircraftAlert,
   AircraftTrack,
@@ -115,6 +116,7 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<AircraftAlert>('alert.raised', (alert) => {
     stores.alerts.set((current) => applyAlert(current, alert))
     logActivity(stores, `ALERT ${describeAlertAircraft(alert)}: ${alert.description}`)
+    notifyAlertRaised(alert)
   })
   handle<AircraftAlert>('alert.cleared', (alert) => stores.alerts.set((current) => applyAlert(current, alert)))
 
