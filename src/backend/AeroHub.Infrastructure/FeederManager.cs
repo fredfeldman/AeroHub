@@ -346,17 +346,35 @@ public sealed class FeederManager : IFeederManager, IDisposable
 
                 foreach (var (id, output) in outputs)
                 {
-                    var current = GetFeeder(id);
-                    var updated = WithCounters(current, output) with
-                    {
-                        State = output.State,
-                        LastError = output.LastError,
-                        ConnectedClients = output.ConnectedClients,
-                    };
+                    FeederStatusSnapshot? updated = null;
 
-                    if (updated != current)
+                    // Checked and written under the lock: a feeder stopped since the list was
+                    // taken is Offline now, and this tick must not put it back Online.
+                    lock (_gate)
                     {
-                        SetFeeder(updated);
+                        if (!_outputs.TryGetValue(id, out var registered) || !ReferenceEquals(registered, output))
+                        {
+                            continue;
+                        }
+
+                        var current = _feeders[id];
+                        var next = WithCounters(current, output) with
+                        {
+                            State = output.State,
+                            LastError = output.LastError,
+                            ConnectedClients = output.ConnectedClients,
+                        };
+
+                        if (next != current)
+                        {
+                            _feeders[id] = next;
+                            updated = next;
+                        }
+                    }
+
+                    if (updated is not null)
+                    {
+                        FeederStateChanged?.Invoke(this, updated);
                     }
                 }
             }
@@ -381,6 +399,12 @@ public sealed class FeederManager : IFeederManager, IDisposable
 
     private FeederStatusSnapshot GetFeeder(string feederId)
     {
+        // A request body can leave the id out, and a null key would throw a bare 500.
+        if (string.IsNullOrWhiteSpace(feederId))
+        {
+            throw new InvalidOperationException("A feeder id is required.");
+        }
+
         lock (_gate)
         {
             return _feeders.TryGetValue(feederId, out var feeder)

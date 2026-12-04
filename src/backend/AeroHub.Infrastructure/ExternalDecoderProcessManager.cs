@@ -381,22 +381,21 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
             if (restarts > limit)
             {
-                lock (_gate)
-                {
-                    if (_running.TryGetValue(processId, out var registered) && ReferenceEquals(registered, running))
-                    {
-                        _running.Remove(processId);
-                    }
-                }
-
-                SetProcess(GetProcess(processId) with
+                var failed = UpdateProcessIfCurrent(processId, running, current => current with
                 {
                     State = SourceState.Failed,
                     ProcessId = null,
                     RestartCount = limit,
                     LastStoppedAtUtc = _clock.UtcNow,
                     LastError = exitDescription,
-                });
+                }, unregister: true);
+
+                if (!failed)
+                {
+                    // Stopped (and maybe started again) meanwhile: that run owns the state now.
+                    return;
+                }
+
                 AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"{processId} reached its restart limit. Last exit: {exitDescription}");
 
                 // Don't crash-loop again on every launch of AeroHub; the operator restarts it.
@@ -405,7 +404,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             }
 
             var delay = RestartDelay * Math.Pow(2, restarts - 1);
-            SetProcess(GetProcess(processId) with
+            var degraded = UpdateProcessIfCurrent(processId, running, current => current with
             {
                 State = SourceState.Degraded,
                 ProcessId = null,
@@ -413,6 +412,12 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 LastStoppedAtUtc = _clock.UtcNow,
                 LastError = exitDescription,
             });
+
+            if (!degraded)
+            {
+                return;
+            }
+
             AddDiagnostic(processId, "Warning", "EXTERNAL_DECODER_CRASH", $"{exitDescription} Restarting in {delay.TotalSeconds:0.#} s ({restarts} of {limit}).");
 
             try
@@ -448,7 +453,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             running.Kill();
         }
 
-        SetProcess(GetProcess(processId) with
+        UpdateProcessIfCurrent(processId, running, current => current with
         {
             State = SourceState.Online,
             ProcessId = process.Id,
@@ -459,6 +464,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         var stderr = ReadStandardErrorAsync(processId, process);
         var output = new OutputState(
+            running,
             new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow),
             new ImportSourceDefinition(
                 $"live-{processId}",
@@ -472,7 +478,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         try
         {
-            while (await process.StandardOutput.ReadLineAsync() is { } line)
+            // Bounded: a decoder printing without newlines must not grow one line without limit.
+            var reader = new BoundedLineReader(process.StandardOutput, MaximumOutputLineLength);
+
+            while (await reader.ReadLineAsync() is { } line)
             {
                 await HandleOutputLineAsync(processId, line, output, token);
             }
@@ -510,7 +519,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         if (converted.Version is { } version && version != output.Version)
         {
             output.Version = version;
-            SetProcess(GetProcess(processId) with { DetectedVersion = $"{processId} {version}" });
+            UpdateProcessIfCurrent(processId, output.Owner, current => current with { DetectedVersion = $"{processId} {version}" });
         }
 
         switch (converted.Kind)
@@ -582,13 +591,46 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     private void PublishCounters(string processId, OutputState output)
     {
         output.Dirty = false;
-        SetProcess(GetProcess(processId) with
+        UpdateProcessIfCurrent(processId, output.Owner, current => current with
         {
             LinesRead = output.LinesRead,
             MessagesPublished = output.MessagesPublished,
             FramesWithoutMessages = output.FramesWithoutMessages,
             LastOutputAtUtc = output.LastOutputAtUtc,
         });
+    }
+
+    /// <summary>
+    /// Applies a supervisor's update only while that run is still the registered one. After a
+    /// stop that timed out, the old supervisor can still be winding down while a new run has
+    /// started; its late updates must not overwrite the new run's state.
+    /// </summary>
+    private bool UpdateProcessIfCurrent(
+        string processId,
+        RunningDecoder running,
+        Func<ExternalDecoderProcessSnapshot, ExternalDecoderProcessSnapshot> update,
+        bool unregister = false)
+    {
+        ExternalDecoderProcessSnapshot updated;
+
+        lock (_gate)
+        {
+            if (!_running.TryGetValue(processId, out var registered) || !ReferenceEquals(registered, running))
+            {
+                return false;
+            }
+
+            if (unregister)
+            {
+                _running.Remove(processId);
+            }
+
+            updated = update(_processes[processId]);
+            _processes[processId] = updated;
+        }
+
+        ProcessStateChanged?.Invoke(this, updated);
+        return true;
     }
 
     private async Task<string?> ReadStandardErrorAsync(string processId, Process process)
@@ -731,8 +773,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         }
     }
 
-    private sealed class OutputState(ExternalDecoderImportMapper mapper, ImportSourceDefinition source)
+    private sealed class OutputState(RunningDecoder owner, ExternalDecoderImportMapper mapper, ImportSourceDefinition source)
     {
+        public RunningDecoder Owner { get; } = owner;
+
         public ExternalDecoderImportMapper Mapper { get; } = mapper;
 
         public ImportSourceDefinition Source { get; } = source;

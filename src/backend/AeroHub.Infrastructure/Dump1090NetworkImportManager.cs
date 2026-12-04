@@ -344,10 +344,11 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             // Only then: a new track point already carries the squawk to every subscriber.
             void ReportStatusWithoutNewPosition()
             {
-                _aircraftTrackStore.UpdateStatus(hex, squawk, emergency);
+                var heardAtUtc = receivedAtUtc - ReportedAge.FromSeconds(entry.Seen ?? entry.SeenPos);
+                _aircraftTrackStore.UpdateStatus(hex, squawk, emergency, heardAtUtc);
                 _alertMonitor?.Observe(new AircraftStatusReport(
                     hex,
-                    receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.Seen ?? entry.SeenPos ?? 0)),
+                    heardAtUtc,
                     squawk,
                     emergency,
                     string.IsNullOrWhiteSpace(entry.Flight) ? null : entry.Flight.Trim(),
@@ -371,7 +372,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 continue;
             }
 
-            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.SeenPos ?? 0));
+            var updatedAtUtc = receivedAtUtc - ReportedAge.FromSeconds(entry.SeenPos);
             var track = new AircraftTrackSnapshot(
                 hex,
                 updatedAtUtc,
@@ -394,7 +395,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                     "application/json; domain=dump1090-aircraft",
                     AdapterName,
                     AdapterVersion,
-                    response.Now is { } now ? DateTimeOffset.UnixEpoch.AddSeconds(now) : null,
+                    ReportedAge.FromUnixSeconds(response.Now),
                     receivedAtUtc,
                     rawReference),
                 EmitterCategory: string.IsNullOrWhiteSpace(entry.Category) ? null : entry.Category,

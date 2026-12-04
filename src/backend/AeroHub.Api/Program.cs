@@ -52,9 +52,10 @@ builder.Services.AddSingleton<INavaidService, StaticNavaidService>();
 builder.Services.AddHttpClient("planespotters", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+    // Say honestly what is asking rather than posing as a browser from their own site.
+    var version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    client.DefaultRequestHeaders.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("AeroHub", version));
     client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-    client.DefaultRequestHeaders.Referrer = new Uri("https://www.planespotters.net/");
 });
 builder.Services.AddSingleton<IAircraftPhotoLookup, PlanespottersPhotoLookup>();
 builder.Services.AddSingleton<IImportManager, FileNdjsonImportManager>();
@@ -206,8 +207,12 @@ app.MapGet("/api/remote-id/observations", (IRemoteIdObservationStore observation
 .WithName("GetRemoteIdObservations")
 .WithOpenApi();
 
-app.MapGet("/api/aircraft/{aircraftIdentifier}/history", (string aircraftIdentifier, IRecordStore recordStore, int limit = 300) =>
-    recordStore.GetPositionHistory(aircraftIdentifier, limit))
+app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, int limit = 300) =>
+{
+    // Positions are saved in the background; include the ones still queued.
+    await aircraftTrackStore.FlushAsync();
+    return recordStore.GetPositionHistory(aircraftIdentifier, limit);
+})
 .WithName("GetAircraftPositionHistory")
 .WithOpenApi();
 
@@ -389,8 +394,11 @@ app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IClock cl
 .WithName("ApplyStorageRetention")
 .WithOpenApi();
 
-app.MapPost("/api/storage/export", (IRecordStore recordStore, IClock clock, string exportName = "manual-snapshot") =>
-    recordStore.ExportSnapshot(exportName, clock.UtcNow))
+app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IClock clock, string exportName = "manual-snapshot") =>
+{
+    await aircraftTrackStore.FlushAsync();
+    return recordStore.ExportSnapshot(exportName, clock.UtcNow);
+})
 .WithName("ExportStorageSnapshot")
 .WithOpenApi();
 

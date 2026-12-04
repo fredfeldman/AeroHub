@@ -48,7 +48,7 @@ public sealed class AdsbImportMapper(
         var receivedAtUtc = clock.UtcNow;
 
         // A negative "seen" age would date the position in the future; treat it as "just now".
-        var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, seenPositionSeconds ?? 0));
+        var updatedAtUtc = receivedAtUtc - ReportedAge.FromSeconds(seenPositionSeconds);
         aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
         var aircraftType = record.EffectiveAircraftType;
         var registration = record.EffectiveRegistration;

@@ -61,7 +61,7 @@ public sealed class RemoteIdImportMapper(
         }
 
         var updatedAtUtc = record.OriginalTimestampUtc?.ToUniversalTime()
-            ?? receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, record.SeenSeconds ?? 0));
+            ?? receivedAtUtc - ReportedAge.FromSeconds(record.SeenSeconds);
         var operationType = string.IsNullOrWhiteSpace(record.OperationType) ? null : record.OperationType.Trim();
         var serialNumber = string.IsNullOrWhiteSpace(record.SerialNumber) ? null : record.SerialNumber.Trim();
         var provenance = new IngestionProvenance(

@@ -15,6 +15,8 @@ namespace AeroHub.Infrastructure;
 public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 {
     public const string RtlTcpSourceId = "rtl-tcp-local";
+    private const double RtlSampleRateGapStartHz = 300_000;
+    private const double RtlSampleRateGapEndHz = 900_000;
     public const string DefaultRtlTcpHost = "127.0.0.1";
     public const int DefaultRtlTcpPort = 1234;
     private const int MaximumDiagnostics = 200;
@@ -626,6 +628,7 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 
     private sealed class RtlTcpSession(string sourceId, string host, int port, double sampleRateHz, double frequencyMHz, double? gainDb)
     {
+        private readonly object _connectionGate = new();
         private TcpClient? _client;
 
         public string SourceId { get; } = sourceId;
@@ -648,17 +651,37 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 
         public Task Reader { get; set; } = Task.CompletedTask;
 
+        /// <summary>
+        /// Takes over a connected client. Throws if the session was stopped meanwhile (the caller
+        /// then disposes the client), so a stop pressed mid-connect can't leave the socket open
+        /// and the dongle taken.
+        /// </summary>
         public void Attach(TcpClient client, NetworkStream stream)
         {
-            _client = client;
-            Stream = stream;
+            lock (_connectionGate)
+            {
+                if (Cancellation.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException("The rtl_tcp session was stopped while connecting.");
+                }
+
+                _client = client;
+                Stream = stream;
+            }
         }
 
         public void Detach()
         {
-            Stream = null;
-            _client?.Dispose();
-            _client = null;
+            TcpClient? client;
+
+            lock (_connectionGate)
+            {
+                Stream = null;
+                client = _client;
+                _client = null;
+            }
+
+            client?.Dispose();
         }
 
         /// <summary>Stops the session; returns the reader's failure, if it had one, for the caller to report.</summary>
@@ -702,6 +725,12 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 
     private HardwareSourceSnapshot GetSource(string sourceId)
     {
+        // A request body can leave the id out, and a null key would throw a bare 500.
+        if (string.IsNullOrWhiteSpace(sourceId))
+        {
+            throw new InvalidOperationException("A hardware source id is required.");
+        }
+
         lock (_gate)
         {
             if (_sources.TryGetValue(sourceId, out var source))
@@ -720,17 +749,25 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             throw new InvalidOperationException("A decoder owner is required before starting a hardware source.");
         }
 
-        if (request.SampleRateHz < source.Capabilities.MinimumSampleRateHz || request.SampleRateHz > source.Capabilities.MaximumSampleRateHz)
+        // Written as "not inside" so NaN, which fails every comparison, is refused too.
+        if (!(request.SampleRateHz >= source.Capabilities.MinimumSampleRateHz && request.SampleRateHz <= source.Capabilities.MaximumSampleRateHz))
         {
             throw new InvalidOperationException($"Sample rate {request.SampleRateHz} Hz is outside {source.Name} capabilities.");
         }
 
-        if (request.BandwidthHz <= 0 || request.BandwidthHz > source.Capabilities.MaximumBandwidthHz)
+        // The RTL2832U can't sample between 300 kS/s and 900 kS/s; rtl_tcp would refuse the
+        // rate and the dongle would keep its old one.
+        if (source.Id == RtlTcpSourceId && request.SampleRateHz is > RtlSampleRateGapStartHz and <= RtlSampleRateGapEndHz)
+        {
+            throw new InvalidOperationException($"Sample rate {request.SampleRateHz} Hz is in the RTL-SDR's unsupported range (300,001-900,000 Hz); use 225,001-300,000 Hz or above 900,000 Hz.");
+        }
+
+        if (!(request.BandwidthHz > 0 && request.BandwidthHz <= source.Capabilities.MaximumBandwidthHz))
         {
             throw new InvalidOperationException($"Bandwidth {request.BandwidthHz} Hz is outside {source.Name} capabilities.");
         }
 
-        if (request.FrequencyMHz is not null && (request.FrequencyMHz < source.Capabilities.MinimumFrequencyMHz || request.FrequencyMHz > source.Capabilities.MaximumFrequencyMHz))
+        if (request.FrequencyMHz is { } frequency && !(frequency >= source.Capabilities.MinimumFrequencyMHz && frequency <= source.Capabilities.MaximumFrequencyMHz))
         {
             throw new InvalidOperationException($"Frequency {request.FrequencyMHz} MHz is outside {source.Name} tuning range.");
         }

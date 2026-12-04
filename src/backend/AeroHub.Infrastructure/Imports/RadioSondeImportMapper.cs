@@ -24,9 +24,16 @@ public sealed class RadioSondeImportMapper(IClock clock, ISondeTrackStore sondeT
 
         var serial = record.Serial.Trim();
 
-        if (!_seenFrames.Add($"{serial}:{record.FrameSequence}"))
+        // Frames are told apart by their frame number, or by their time when a decoder doesn't
+        // report one; a frame with neither can't be recognised as a repeat, so it is kept.
+        var frameKey = record.FrameSequence is { } number ? $"n{number}"
+            : record.OriginalTimestampUtc is { } time ? $"t{time.UtcTicks}"
+            : null;
+
+        if (frameKey is not null && !_seenFrames.Add($"{serial}:{frameKey}"))
         {
-            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Radiosonde {serial} frame {record.FrameSequence} duplicated an earlier record in the same import run and was quarantined.");
+            var frame = record.FrameSequence is { } sequence ? $"frame {sequence}" : $"frame at {record.OriginalTimestampUtc:O}";
+            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Radiosonde {serial} {frame} duplicated an earlier record in the same import run and was quarantined.");
         }
 
         if (!ImportRules.IsValidCoordinate(record.Lat, record.Lon))

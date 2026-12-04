@@ -74,7 +74,7 @@ Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 
 
 - `GET /api/storage`
 - `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`)
-- `POST /api/storage/export?exportName=manual-snapshot`
+- `POST /api/storage/export?exportName=manual-snapshot` (written to a staging folder and swapped in, so a failed export keeps the previous one of that name; ingestion keeps running while it exports)
 
 ### Planned, not implemented
 
@@ -222,6 +222,6 @@ Hardware source snapshots expose adapter name, input kind, owner decoder, capabi
 
 Capabilities include sample-rate range, maximum bandwidth, frequency range, gain controls, exclusive-ownership requirement, stream framing, and tune-command acknowledgement behavior.
 
-`rtl-tcp-local` is a real rtl_tcp client. It connects, requires the 12-byte `RTL0` greeting (reported as `deviceInfo`, for example `R820T, 29 gain steps`), and sends sample rate, frequency, gain mode and gain commands. It then reads the IQ stream in 16 KiB buffers, reporting `buffersReceived`, `signalLevelDbfs` and `isClipping` (more than 1% of samples at full scale) about once a second. If the server drops or stalls for 5 seconds it reconnects up to 5 times with growing delays, then marks the source `Failed`. `endpoint` shows the `host:port`. The IQ is measured but not yet fed to the spectrum display or decoders. The file/audio source is still simulated.
+`rtl-tcp-local` is a real rtl_tcp client. It connects, requires the 12-byte `RTL0` greeting (reported as `deviceInfo`, for example `R820T, 29 gain steps`), and sends sample rate, frequency, gain mode and gain commands. Sample rates between 300,001 and 900,000 S/s are refused with 400, since the RTL2832U cannot use them. It then reads the IQ stream in 16 KiB buffers, reporting `buffersReceived`, `signalLevelDbfs` and `isClipping` (more than 1% of samples at full scale) about once a second. If the server drops or stalls for 5 seconds it reconnects up to 5 times with growing delays, then marks the source `Failed`. `endpoint` shows the `host:port`. The IQ is measured but not yet fed to the spectrum display or decoders. The file/audio source is still simulated.
 
 Metrics include configured sample rate, bandwidth, tuned frequency, buffers received, dropped buffers, reconnect count, signal level, SNR, queue depth, clipping state, and last buffer timestamp.

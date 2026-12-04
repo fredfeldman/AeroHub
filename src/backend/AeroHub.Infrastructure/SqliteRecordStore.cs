@@ -366,6 +366,93 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// One transaction (one commit, one disk sync) for the whole batch, with each aircraft's
+    /// history trimmed once rather than after every position.
+    /// </summary>
+    public void SaveTrackBatch(IReadOnlyList<AircraftTrackSnapshot> tracks, IReadOnlyList<AircraftPositionSample> positions)
+    {
+        if (tracks.Count == 0 && positions.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+
+            using (var trackCommand = _connection.CreateCommand())
+            {
+                trackCommand.Transaction = transaction;
+                trackCommand.CommandText = """
+                    INSERT INTO aircraft_tracks (aircraft_identifier, updated_at_utc, payload)
+                    VALUES (@id, @updatedAtUtc, @payload)
+                    ON CONFLICT(aircraft_identifier) DO UPDATE SET
+                        updated_at_utc = excluded.updated_at_utc,
+                        payload = excluded.payload
+                    WHERE aircraft_tracks.updated_at_utc <= excluded.updated_at_utc;
+                    """;
+                var id = trackCommand.Parameters.Add("@id", SqliteType.Text);
+                var updatedAt = trackCommand.Parameters.Add("@updatedAtUtc", SqliteType.Text);
+                var payload = trackCommand.Parameters.Add("@payload", SqliteType.Text);
+
+                foreach (var track in tracks)
+                {
+                    id.Value = track.AircraftIdentifier;
+                    updatedAt.Value = ToStorageTime(track.UpdatedAtUtc);
+                    payload.Value = JsonSerializer.Serialize(track, _jsonOptions);
+                    trackCommand.ExecuteNonQuery();
+                }
+            }
+
+            if (positions.Count > 0)
+            {
+                using (var insertCommand = _connection.CreateCommand())
+                {
+                    insertCommand.Transaction = transaction;
+                    insertCommand.CommandText = """
+                        INSERT INTO aircraft_positions (aircraft_identifier, recorded_at_utc, payload)
+                        VALUES (@id, @recordedAtUtc, @payload);
+                        """;
+                    var id = insertCommand.Parameters.Add("@id", SqliteType.Text);
+                    var recordedAt = insertCommand.Parameters.Add("@recordedAtUtc", SqliteType.Text);
+                    var payload = insertCommand.Parameters.Add("@payload", SqliteType.Text);
+
+                    foreach (var sample in positions)
+                    {
+                        id.Value = sample.AircraftIdentifier;
+                        recordedAt.Value = ToStorageTime(sample.RecordedAtUtc);
+                        payload.Value = JsonSerializer.Serialize(sample, _jsonOptions);
+                        insertCommand.ExecuteNonQuery();
+                    }
+                }
+
+                using var trimCommand = _connection.CreateCommand();
+                trimCommand.Transaction = transaction;
+                trimCommand.CommandText = """
+                    DELETE FROM aircraft_positions
+                    WHERE aircraft_identifier = @id
+                    AND id NOT IN (
+                        SELECT id FROM aircraft_positions
+                        WHERE aircraft_identifier = @id
+                        ORDER BY recorded_at_utc DESC
+                        LIMIT @cap
+                    );
+                    """;
+                var trimId = trimCommand.Parameters.Add("@id", SqliteType.Text);
+                trimCommand.Parameters.AddWithValue("@cap", MaximumPositionSamplesPerAircraft);
+
+                foreach (var aircraft in positions.Select(sample => sample.AircraftIdentifier).Distinct(StringComparer.Ordinal))
+                {
+                    trimId.Value = aircraft;
+                    trimCommand.ExecuteNonQuery();
+                }
+            }
+
+            transaction.Commit();
+        }
+    }
+
     public IReadOnlyList<AircraftPositionSample> GetPositionHistory(string aircraftIdentifier, int limit)
     {
         var boundedLimit = Math.Clamp(limit, 1, MaximumPositionSamplesPerAircraft);
@@ -521,27 +608,80 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// Exports through a connection of its own inside one read transaction: a consistent copy
+    /// that doesn't hold the store's lock, so ingestion carries on meanwhile (WAL lets readers
+    /// and the writer work side by side). The files are written to a staging folder and swapped
+    /// in at the end, so a failed export leaves the previous one of that name intact.
+    /// </summary>
     public StorageExportResult ExportSnapshot(string exportName, DateTimeOffset exportedAtUtc)
     {
-        lock (_gate)
+        var exportsRoot = Path.Combine(Path.GetDirectoryName(_databasePath)!, "exports");
+        var safeName = StorageRules.SafeExportName(exportName);
+        var exportPath = Path.Combine(exportsRoot, safeName);
+        var stagingPath = Path.Combine(exportsRoot, $".{safeName}.{Guid.NewGuid():N}.partial");
+        Directory.CreateDirectory(stagingPath);
+
+        try
         {
-            var exportPath = Path.Combine(Path.GetDirectoryName(_databasePath)!, "exports", StorageRules.SafeExportName(exportName));
-            Directory.CreateDirectory(exportPath);
+            int messageCount, trackCount, diagnosticCount;
 
-            var messageCount = ExportTable("messages", Path.Combine(exportPath, "messages.jsonl"));
-            var trackCount = ExportTable("aircraft_tracks", Path.Combine(exportPath, "aircraft-tracks.jsonl"));
-            var diagnosticCount = ExportTable("import_diagnostics", Path.Combine(exportPath, "import-diagnostics.jsonl"));
-            ExportTable("aircraft_positions", Path.Combine(exportPath, "aircraft-positions.jsonl"));
-            ExportTable("sonde_tracks", Path.Combine(exportPath, "sonde-tracks.jsonl"));
-            ExportTable("sonde_positions", Path.Combine(exportPath, "sonde-positions.jsonl"));
+            using (var connection = new SqliteConnection($"Data Source={_databasePath};Mode=ReadOnly;Pooling=False"))
+            {
+                connection.Open();
+                using var transaction = connection.BeginTransaction(deferred: true);
+                messageCount = ExportTable(connection, transaction, "messages", Path.Combine(stagingPath, "messages.jsonl"));
+                trackCount = ExportTable(connection, transaction, "aircraft_tracks", Path.Combine(stagingPath, "aircraft-tracks.jsonl"));
+                diagnosticCount = ExportTable(connection, transaction, "import_diagnostics", Path.Combine(stagingPath, "import-diagnostics.jsonl"));
+                ExportTable(connection, transaction, "aircraft_positions", Path.Combine(stagingPath, "aircraft-positions.jsonl"));
+                ExportTable(connection, transaction, "sonde_tracks", Path.Combine(stagingPath, "sonde-tracks.jsonl"));
+                ExportTable(connection, transaction, "sonde_positions", Path.Combine(stagingPath, "sonde-positions.jsonl"));
+                transaction.Commit();
+            }
 
+            ReplaceDirectory(stagingPath, exportPath);
             return new StorageExportResult(exportPath, messageCount, trackCount, diagnosticCount, exportedAtUtc);
+        }
+        catch
+        {
+            TryDeleteDirectory(stagingPath);
+            throw;
         }
     }
 
-    private int ExportTable(string tableName, string destinationPath)
+    private static void ReplaceDirectory(string source, string destination)
     {
-        using var command = _connection.CreateCommand();
+        if (!Directory.Exists(destination))
+        {
+            Directory.Move(source, destination);
+            return;
+        }
+
+        var previous = $"{destination}.{Guid.NewGuid():N}.old";
+        Directory.Move(destination, previous);
+        Directory.Move(source, destination);
+        TryDeleteDirectory(previous);
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Left behind for the operator; the export itself is unaffected.
+        }
+    }
+
+    private static int ExportTable(SqliteConnection connection, SqliteTransaction transaction, string tableName, string destinationPath)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = $"SELECT payload FROM {tableName};";
         using var reader = command.ExecuteReader();
         using var writer = new StreamWriter(destinationPath, append: false);

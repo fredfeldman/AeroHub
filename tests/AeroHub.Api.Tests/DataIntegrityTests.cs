@@ -56,7 +56,8 @@ public class DataIntegrityTests
 
         using (var recordStore = new SqliteRecordStore(databasePath))
         {
-            var tracks = new InMemoryAircraftTrackStore(clock, recordStore);
+            // Disposed before the record store, as the app does, so queued saves are written.
+            using var tracks = new InMemoryAircraftTrackStore(clock, recordStore);
             Assert.True(tracks.Upsert(CreateTrack("A1B2C3", heardAt) with { Squawk = "7700" }));
 
             // The position stalls; the emergency ends.
@@ -252,7 +253,10 @@ public class DataIntegrityTests
         using var store = new SqliteRecordStore(Path.Combine(directory.Path, "aerohub.db"));
         var clock = new FixedClock(FixtureNow);
 
-        new InMemoryAircraftTrackStore(clock, store).Upsert(CreateTrack("A1B2C3", FixtureNow.AddMinutes(-2)));
+        using (var firstRun = new InMemoryAircraftTrackStore(clock, store))
+        {
+            firstRun.Upsert(CreateTrack("A1B2C3", FixtureNow.AddMinutes(-2)));
+        }
 
         var restarted = new InMemoryAircraftTrackStore(clock, store);
         Assert.True(restarted.Upsert(CreateTrack("D4E5F6", FixtureNow.AddMinutes(-1))));

@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { apiPath, send } from '../../api/http.ts'
+import { useRef, useState } from 'react'
+import { apiPath, failureMessage, send } from '../../api/http.ts'
+import { createLatestRequest } from '../../api/latestRequest.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { refresh } from '../../realtime/refresh.ts'
 import { useStore } from '../../realtime/store.ts'
@@ -14,6 +15,8 @@ export function WefaxPanel() {
   const lines = useStore(live.wefaxLines)
   const { isInverted, slantCorrection } = useStore(live.wefaxControls)
   const [replayState, setReplayState] = useState('Idle')
+  const [controlsError, setControlsError] = useState<string | null>(null)
+  const latestControls = useRef(createLatestRequest())
 
   async function replay(partial: boolean) {
     setReplayState(partial ? 'Replaying partial WEFAX' : 'Replaying WEFAX')
@@ -37,10 +40,24 @@ export function WefaxPanel() {
   async function updateControls(nextInverted: boolean, nextSlant: number) {
     live.wefaxControls.set({ isInverted: nextInverted, slantCorrection: nextSlant })
 
-    const response = await send(apiPath`/api/wefax/controls?isInverted=${nextInverted}&slantCorrection=${nextSlant}`)
+    // Dragging the slider sends a request per step; only the last one's reply is applied.
+    try {
+      const result = await latestControls.current(async () => {
+        const response = await send(apiPath`/api/wefax/controls?isInverted=${nextInverted}&slantCorrection=${nextSlant}`)
 
-    if (response.ok) {
-      live.wefaxState.set((await response.json()) as WefaxDecoderState)
+        if (!response.ok) {
+          throw new Error(await failureMessage(response, 'Could not change the WEFAX controls'))
+        }
+
+        return (await response.json()) as WefaxDecoderState
+      })
+
+      if (result.current) {
+        live.wefaxState.set(result.value)
+        setControlsError(null)
+      }
+    } catch (error) {
+      setControlsError(error instanceof Error ? error.message : 'Could not change the WEFAX controls')
     }
   }
 
@@ -72,6 +89,11 @@ export function WefaxPanel() {
           Resync
         </button>
       </div>
+      {controlsError ? (
+        <p className="panel-copy status-line" role="alert">
+          {controlsError}
+        </p>
+      ) : null}
       <WefaxCanvas lines={lines} />
       <WefaxStatus state={state} />
     </article>

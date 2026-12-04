@@ -410,7 +410,17 @@ public sealed class JsonlRecordStore : IRecordStore
                 continue;
             }
 
-            var record = JsonSerializer.Deserialize<T>(line, _jsonOptions);
+            T? record;
+
+            try
+            {
+                record = JsonSerializer.Deserialize<T>(line, _jsonOptions);
+            }
+            catch (JsonException)
+            {
+                // A crash mid-append leaves a half-written line; skip it rather than refuse to start.
+                continue;
+            }
 
             if (record is null)
             {
@@ -431,7 +441,11 @@ public sealed class JsonlRecordStore : IRecordStore
     private void RewriteRecords<T>(string path, IEnumerable<T> records)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllLines(path, records.Select(record => JsonSerializer.Serialize(record, _jsonOptions)));
+
+        // Written beside the file and swapped in, so a crash mid-write keeps the old copy.
+        var temporaryPath = path + ".tmp";
+        File.WriteAllLines(temporaryPath, records.Select(record => JsonSerializer.Serialize(record, _jsonOptions)));
+        File.Move(temporaryPath, path, overwrite: true);
     }
 
     private long GetBytesUsed()

@@ -73,9 +73,17 @@ public interface IAircraftTrackStore
     /// <summary>
     /// Sets a known aircraft's squawk and emergency status without a new position, for a
     /// receiver that hears the squawk while the position is missing or unchanged. False when
-    /// the aircraft has no current track or nothing changed.
+    /// the aircraft has no current track or nothing changed. With <paramref name="heardAtUtc"/>,
+    /// a report older than the status the track already holds is ignored, so a slower second
+    /// receiver can't put back a squawk the aircraft has since changed.
     /// </summary>
-    bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency) => false;
+    bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency, DateTimeOffset? heardAtUtc = null) => false;
+
+    /// <summary>
+    /// Completes once every track and position accepted so far is in the record store, for
+    /// reads that go to the store directly (such as an aircraft's saved history).
+    /// </summary>
+    Task FlushAsync() => Task.CompletedTask;
 }
 
 public interface IRemoteIdObservationStore

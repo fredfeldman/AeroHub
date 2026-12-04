@@ -514,7 +514,8 @@ export function AircraftMap({
 
   return (
     <div className="aircraft-map-wrapper">
-      <div className="aircraft-map" ref={containerRef} role="img" aria-label="Live aircraft map centered on Allen, Texas" />
+      {/* A region, not an image: role="img" hid the zoom buttons and aircraft markers inside it from screen readers. */}
+      <div className="aircraft-map" ref={containerRef} role="region" aria-label="Live aircraft map centered on Allen, Texas" />
       {canPlayback ? (
         <div className="playback-control" aria-label="Flight history playback">
           <label>
