@@ -103,16 +103,23 @@ Use **Replay 1x**, **Replay 5x**, or **Replay 20x** in Live RF to generate synth
 
 The Source Adapters panel currently lists:
 
-- `file-audio-iq`: a file/audio-style adapter surface.
-- `rtl-tcp-local`: an rtl_tcp-style SDR adapter surface.
+- `file-audio-iq`: a file/audio-style adapter surface. It is still simulated.
+- `rtl-tcp-local`: a real rtl_tcp client.
 
-The current hardware-source manager is simulator-first. Its start action exercises source ownership, state, and metrics; it does not prove that a real audio device or RTL-SDR has delivered samples. The UI also offers diagnostic simulations such as buffer drop, reconnect, clipping, and failure. Use these controls to test status handling, not to diagnose actual hardware.
+For `rtl-tcp-local`, enter the rtl_tcp server's host and port (default `127.0.0.1:1234`), the frequency, the sample rate and, optionally, a gain in dB (leave it blank for automatic gain), then choose **Connect**. AeroHub checks the server's `RTL0` greeting and shows the tuner it reports, for example `R820T, 29 gain steps`. It then tunes the dongle and reads the IQ stream. The card shows buffers received, the signal level in dBFS and a clipping warning when too many samples hit full scale. If the server drops or stops sending for 5 seconds, AeroHub reconnects up to 5 times before marking the source failed. The IQ is measured but not yet decoded or drawn in the spectrum and waterfall, which are still replays.
+
+The file/audio source's start action only exercises ownership, state and metrics. The diagnostic simulations (buffer drop, reconnect, clipping, failure) test status handling. They are refused while rtl_tcp is connected to a real server.
 
 Review a source's state, owner, capability range, sample rate, bandwidth, queue, drops, reconnects, SNR, and last error. A source that reports online is not the same as a completed decoder producing validated messages.
 
 ### Data feeders
 
-The Data Feeders panel lists configured FlightAware feeder entries and their protocol, mode, destination, frame/byte counters, connected clients, state, and diagnostics. Start or stop only a feeder that you have intentionally configured. The **test-frame** action sends a test frame through that feeder. Confirm the destination and network policy before enabling outbound transmission.
+The Data Feeders panel shares live aircraft as BaseStation (SBS-1) lines, the CSV format dump1090 serves on port 30003. Each aircraft update with an ICAO address becomes identification, position and velocity lines; Remote ID drones and sondes are not sent.
+
+- **Local SBS-1 (BaseStation) server** listens on `127.0.0.1:30003` by default. Point an SBS reader (Virtual Radar Server, PlanePlotter and similar) at it. Use `0.0.0.0` to accept readers from other machines. Only do that on a network you trust: anyone who can reach the port can read the feed.
+- **SBS-1 outbound push** connects to a receiver's SBS input, for example readsb started with `--net-sbs-in-port`. The default target is `127.0.0.1:30008`. It reconnects with a growing delay if the receiver is unavailable, and drops lines rather than queueing them while disconnected.
+
+Each card shows lines sent, bytes, dropped lines, connected readers, state and last error. **Send current aircraft** sends every aircraft updated in the last minute right away, without waiting for their next updates. The Beast feeders are listed but can't be started: Beast carries raw Mode S frames, and AeroHub only receives decoded tracks. Nothing is sent to FlightAware or any other online service unless you point the outbound push at it.
 
 ## 7. Review Aviation Messages
 
@@ -198,9 +205,13 @@ Imports uses the same validated ingestion flow for bundled sample data. Current 
 | Import dumpvdl2 | `sample-dumpvdl2-json` | VDL2 sample payloads; ACARS content can use the ACARS parser and CPDLC may remain a placeholder. |
 | Import Remote ID Sample | `local-remote-id-json` | Individual Remote ID observations plus positioned drone tracks. |
 
+To import your own data, pick a type under **Import a file as**, then **Choose file…**. The file must be NDJSON (one JSON record per line, up to 64 MB) in the same shape as that type's sample under `fixtures/imports/`. It goes through the same validation and quarantine as the sample, and diagnostics name it as `upload:{file name}:{line}`.
+
 An import normally reports accepted records and quarantined records. The Imports list also shows source format, state, counters, and last error. Diagnostics identify malformed JSON, missing fields, oversized records, duplicate source event IDs, stale or invalid positions, unsupported record kinds, and out-of-order track updates depending on adapter. A quarantined record is not necessarily a failed import run; inspect individual diagnostics to understand what was rejected.
 
-The external-decoder status panel is currently a process-supervision skeleton with simulated scenarios. Its start/crash/timeout/malformed-output/restart-limit controls exercise state and diagnostics; the app does not currently launch dumphfdl, dumpvdl2, or dump1090 as real external processes through those controls. Sample imports remain available independently.
+The External Processes panel launches dumphfdl and dumpvdl2 as real processes. Enter the executable, either a name found on PATH or a full path; its file name must be `dumphfdl` or `dumpvdl2`. Then enter the decoder's own arguments, meaning the device and frequencies, for example `--rtlsdr 0 --gain 40 136725000 136975000` for dumpvdl2, and choose **Start**. AeroHub adds `--output decoded:json:file:path=-` and reads the decoded frames from the decoder's output. ACARS messages appear in Messages with provenance path `ExternalProcess`, and the card counts lines read, messages, and frames without a message (squitters, link management). The decoder's startup messages and errors appear in the diagnostics. A decoder that exits on its own is restarted after 2, 4 and 8 seconds and then marked failed. AeroHub remembers the executable and arguments, and restarts a decoder that was running when AeroHub stopped.
+
+dump1090 is not launched; connect to it from the dump1090 section instead. The simulated crash/timeout/malformed-output/restart-limit scenarios remain for testing status handling, and are refused while a decoder is running. Sample imports remain available independently.
 
 ## 13. WEFAX
 
@@ -287,7 +298,7 @@ The API and control surface are intended for local operator use. Do not expose t
 
 ### No live RF data appears
 
-- The sample source adapter manager is simulator-first. Source state and simulated metrics alone do not prove that RF samples were received.
+- Only `rtl-tcp-local` is a live input. Its buffer count and signal level come from real IQ, but the IQ isn't decoded yet. The file/audio source and the scenario simulations are not live.
 - Confirm the chosen hardware/decoder adapter is an implemented live input path. See [docs/hardware-source-adapters.md](docs/hardware-source-adapters.md).
 - Use the bundled fixtures to validate the UI separately from hardware.
 

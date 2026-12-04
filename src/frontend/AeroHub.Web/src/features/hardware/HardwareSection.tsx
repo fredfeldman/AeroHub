@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { apiPath, send } from '../../api/http.ts'
+import { apiPath, failureMessage, send } from '../../api/http.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { logActivity } from '../../realtime/liveStores.ts'
 import { refresh, refreshInOrder } from '../../realtime/refresh.ts'
 import { useStore } from '../../realtime/store.ts'
-import type { HardwareSource, SourceState } from '../../types.ts'
+import type { HardwareSource, RtlTcpOptions, SourceState } from '../../types.ts'
 import { HardwareSourcePanel } from './HardwareSourcePanel.tsx'
 
 const refreshHardware = [refresh.hardwareSources, refresh.hardwareDiagnostics]
@@ -15,23 +15,34 @@ export function HardwareSection() {
   const diagnostics = useStore(live.hardwareDiagnostics)
   const [actionState, setActionState] = useState('Idle')
 
-  async function start(source: HardwareSource) {
-    setActionState(`Starting ${source.name}`)
-
-    const isRtlTcp = source.id === 'rtl-tcp-local'
+  /** Starts a source; rtl_tcp comes with its connection and tuning from the form. */
+  async function start(source: HardwareSource, rtlTcp?: RtlTcpOptions) {
+    setActionState(rtlTcp ? `Connecting to rtl_tcp at ${rtlTcp.host}:${rtlTcp.port}` : `Starting ${source.name}`)
 
     try {
-      const response = await send('/api/hardware-sources/start', {
-        sourceId: source.id,
-        decoderId: isRtlTcp ? 'wideband-rf-monitor' : 'file-audio-acars',
-        sampleRateHz: isRtlTcp ? 1024000 : 48000,
-        bandwidthHz: isRtlTcp ? 200000 : 24000,
-        frequencyMHz: 136.8,
-        requiresExclusiveOwnership: true,
-      })
+      const response = await send('/api/hardware-sources/start', rtlTcp
+        ? {
+            sourceId: source.id,
+            decoderId: 'wideband-rf-monitor',
+            sampleRateHz: rtlTcp.sampleRateHz,
+            bandwidthHz: Math.min(rtlTcp.sampleRateHz, source.capabilities.maximumBandwidthHz),
+            frequencyMHz: rtlTcp.frequencyMHz,
+            requiresExclusiveOwnership: true,
+            host: rtlTcp.host,
+            port: rtlTcp.port,
+            gainDb: rtlTcp.gainDb,
+          }
+        : {
+            sourceId: source.id,
+            decoderId: 'file-audio-acars',
+            sampleRateHz: 48000,
+            bandwidthHz: 24000,
+            frequencyMHz: 136.8,
+            requiresExclusiveOwnership: true,
+          })
 
       if (!response.ok) {
-        throw new Error(`Source start failed with ${response.status}`)
+        throw new Error(await failureMessage(response, 'Source start failed'))
       }
 
       const updated = (await response.json()) as HardwareSource
@@ -49,7 +60,7 @@ export function HardwareSection() {
       const response = await send(apiPath`/api/hardware-sources/${sourceId}/stop`)
 
       if (!response.ok) {
-        throw new Error(`Source stop failed with ${response.status}`)
+        throw new Error(await failureMessage(response, 'Source stop failed'))
       }
 
       const updated = (await response.json()) as HardwareSource
@@ -71,7 +82,7 @@ export function HardwareSection() {
       const response = await send(apiPath`/api/hardware-sources/${sourceId}/simulate/${scenario}`)
 
       if (!response.ok) {
-        throw new Error(`Source simulation failed with ${response.status}`)
+        throw new Error(await failureMessage(response, 'Source simulation failed'))
       }
 
       const result = (await response.json()) as { sourceId: string; scenario: string; state: SourceState }

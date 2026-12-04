@@ -29,3 +29,21 @@ export function send(path: string, body?: unknown, method: 'POST' | 'PUT' = 'POS
     ? { method }
     : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 }
+
+/**
+ * Describes a failed response: the backend's problem `detail` when it sent one (it does for
+ * requests it refused, such as a decoder missing from PATH), otherwise `fallback` and the status.
+ */
+export async function failureMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const problem = (await response.json()) as { detail?: unknown }
+
+    if (typeof problem.detail === 'string' && problem.detail.length > 0) {
+      return problem.detail
+    }
+  } catch {
+    // Not JSON; fall through to the status.
+  }
+
+  return `${fallback} with ${response.status}`
+}

@@ -43,16 +43,21 @@ public sealed class JsonSettingsStore : ISettingsStore
         }
     }
 
-    public DecoderSettings UpdateSettings(DecoderSettings settings)
+    public DecoderSettings UpdateSettings(DecoderSettings settings) => UpdateSettings(_ => settings);
+
+    public DecoderSettings UpdateSettings(Func<DecoderSettings, DecoderSettings> update)
     {
+        DecoderSettings saved;
+
         lock (_gate)
         {
-            _settings = SanitizeSettings(settings);
-            SaveToDisk(_settings);
+            saved = SanitizeSettings(update(_settings));
+            SaveToDisk(saved);
+            _settings = saved;
         }
 
-        SettingsChanged?.Invoke(this, _settings);
-        return _settings;
+        SettingsChanged?.Invoke(this, saved);
+        return saved;
     }
 
     private DecoderSettings LoadWithFallback()
@@ -117,7 +122,8 @@ public sealed class JsonSettingsStore : ISettingsStore
             HardwareSources: input.HardwareSources ?? defaults.HardwareSources,
             FrequencyProfiles: input.FrequencyProfiles ?? defaults.FrequencyProfiles,
             StaleTrackTimeoutMinutes: input.StaleTrackTimeoutMinutes > 0 ? input.StaleTrackTimeoutMinutes : 15,
-            MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter
+            MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter,
+            ExternalDecoders: input.ExternalDecoders ?? []
         );
     }
 }

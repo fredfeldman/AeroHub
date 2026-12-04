@@ -5,6 +5,8 @@ using AeroHub.Api.Services;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
+using AeroHub.Infrastructure.Imports;
+using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -56,10 +58,10 @@ builder.Services.AddSingleton<IAircraftPhotoLookup, PlanespottersPhotoLookup>();
 builder.Services.AddSingleton<IImportManager, FileNdjsonImportManager>();
 builder.Services.AddSingleton<ISyntheticRfStreamService, SyntheticRfStreamService>();
 builder.Services.AddSingleton<IExternalDecoderProcessManager, ExternalDecoderProcessManager>();
-builder.Services.AddSingleton<IHardwareSourceManager, SimulatedHardwareSourceManager>();
+builder.Services.AddSingleton<IHardwareSourceManager, HardwareSourceManager>();
 builder.Services.AddHttpClient("dump1090", client => client.Timeout = TimeSpan.FromSeconds(5));
 builder.Services.AddSingleton<IDump1090NetworkImportManager, Dump1090NetworkImportManager>();
-builder.Services.AddSingleton<IFeederManager, FlightAwareFeederManager>();
+builder.Services.AddSingleton<IFeederManager, FeederManager>();
 builder.Services.AddSingleton<IWefaxReplayService, SyntheticWefaxReplayService>();
 builder.Services.AddHostedService<SignalRMessageBroadcaster>();
 builder.Services.AddHostedService<StorageRetentionService>();
@@ -84,6 +86,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseLocalOriginPolicy();
 app.UseCors();
+app.UseOperatorErrors();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -107,10 +110,13 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "external-decoder-supervision",
             "wefax-synthetic-replay",
             "jsonl-record-store",
-            "simulated-hardware-sources",
+            "hardware-sources",
+            "rtl-tcp-source",
             "radiosonde-track-import",
             "navaids-catalog",
-            "flightaware-data-feeder",
+            "sbs-feeder",
+            "external-decoder-processes",
+            "import-file-upload",
             "decoder-settings-persistence"
         ]))
 .WithName("GetHealth")
@@ -267,9 +273,40 @@ app.MapPost("/api/external-decoders/{processId}/simulate/{scenario}", async (str
 .WithName("SimulateExternalDecoder")
 .WithOpenApi();
 
+app.MapPost("/api/external-decoders/{processId}/start", async (string processId, ExternalDecoderStartRequest? request, IExternalDecoderProcessManager processManager, CancellationToken cancellationToken) =>
+    await processManager.StartAsync(processId, request ?? new ExternalDecoderStartRequest(), cancellationToken))
+.WithName("StartExternalDecoder")
+.WithOpenApi();
+
+app.MapPost("/api/external-decoders/{processId}/stop", async (string processId, IExternalDecoderProcessManager processManager, CancellationToken cancellationToken) =>
+    await processManager.StopAsync(processId, cancellationToken))
+.WithName("StopExternalDecoder")
+.WithOpenApi();
+
 app.MapPost("/api/imports/{importId}/start", async (string importId, IImportManager importManager, CancellationToken cancellationToken) =>
     await importManager.StartImportAsync(importId, cancellationToken))
 .WithName("StartImport")
+.WithOpenApi();
+
+// The request body is the raw NDJSON file (the browser sends the File object as-is), so a
+// large file streams straight into the import instead of being buffered as a form upload.
+app.MapPost("/api/imports/{importId}/upload", async (HttpContext context, string importId, string? fileName, IImportManager importManager, CancellationToken cancellationToken) =>
+{
+    var sizeLimit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+
+    if (sizeLimit is { IsReadOnly: false })
+    {
+        sizeLimit.MaxRequestBodySize = ImportRules.MaximumUploadBytes;
+    }
+
+    if (UploadLimits.Check(context.Request.ContentLength) is { } refused)
+    {
+        return refused;
+    }
+
+    return Results.Ok(await importManager.ImportFileAsync(importId, context.Request.Body, fileName ?? "file", cancellationToken));
+})
+.WithName("UploadImport")
 .WithOpenApi();
 
 app.MapGet("/api/imports/dump1090/status", (IDump1090NetworkImportManager dump1090ImportManager) =>

@@ -35,6 +35,25 @@ public class SettingsStoreTests
     }
 
     [Fact]
+    public void JsonSettingsStore_keeps_external_decoder_launch_settings()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var store = new JsonSettingsStore(testDirectory.Path);
+
+        store.UpdateSettings(store.GetSettings() with
+        {
+            ExternalDecoders = [new ExternalDecoderSettings("dumpvdl2", @"C:\sdr\dumpvdl2.exe", "--rtlsdr 0 136975000", AutoStart: true)],
+        });
+
+        var reloaded = new JsonSettingsStore(testDirectory.Path).GetSettings();
+
+        var decoder = Assert.Single(reloaded.ExternalDecoders!);
+        Assert.Equal(@"C:\sdr\dumpvdl2.exe", decoder.ExecutablePath);
+        Assert.Equal("--rtlsdr 0 136975000", decoder.Arguments);
+        Assert.True(decoder.AutoStart);
+    }
+
+    [Fact]
     public void JsonSettingsStore_falls_back_to_backup_if_primary_is_corrupt()
     {
         using var testDirectory = new TemporaryDirectory();
@@ -85,5 +104,21 @@ public class SettingsStoreTests
                 // Best-effort cleanup.
             }
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_section_updates_do_not_overwrite_each_other()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var store = new JsonSettingsStore(testDirectory.Path);
+        var updates = Enumerable.Range(1, 40).Select(index => Task.Run(() => store.UpdateSettings(current => current with
+        {
+            ExternalDecoders = [.. current.ExternalDecoders ?? [], new ExternalDecoderSettings($"decoder-{index}", "x", string.Empty)],
+        })));
+
+        await Task.WhenAll(updates);
+
+        Assert.Equal(40, store.GetSettings().ExternalDecoders!.Count);
+        Assert.Equal(40, new JsonSettingsStore(testDirectory.Path).GetSettings().ExternalDecoders!.Count);
     }
 }

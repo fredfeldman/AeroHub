@@ -10,12 +10,16 @@ public sealed record ImportSourceDefinition(string Id, string Name, string Domai
     public ImportStateSnapshot CreateInitialState() => new(Id, Name, SourceState.Offline, SourceFormat, 0, 0, null);
 }
 
-/// <summary>Where one NDJSON line came from, for provenance and diagnostics.</summary>
-public readonly record struct ImportRecordContext(ImportSourceDefinition Source, int LineNumber)
+/// <summary>
+/// Where one NDJSON line came from, for provenance and diagnostics. <paramref name="Origin"/>
+/// names the file: the bundled sample's relative path, or "upload:{file name}" for a file the
+/// operator chose.
+/// </summary>
+public readonly record struct ImportRecordContext(ImportSourceDefinition Source, string Origin, int LineNumber)
 {
     public string ImportId => Source.Id;
 
-    public string RawReference => $"{Source.RelativePath}:{LineNumber}";
+    public string RawReference => $"{Origin}:{LineNumber}";
 }
 
 /// <summary>
@@ -52,6 +56,9 @@ public interface IImportRecordMapper<in TRecord>
 public static class ImportRules
 {
     public const int MaximumRecordBytes = 4096;
+
+    /// <summary>The largest file an operator may upload for one import run.</summary>
+    public const long MaximumUploadBytes = 64L * 1024 * 1024;
 
     // Source timestamps further ahead of the receive time than this are treated as bad
     // clocks: accepting them would pin a track as "newest" and block every real update.

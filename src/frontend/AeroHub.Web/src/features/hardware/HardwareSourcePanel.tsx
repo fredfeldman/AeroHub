@@ -1,6 +1,7 @@
 import { formatHz } from '../../lib/format.ts'
-import type { HardwareSource, HardwareSourceDiagnostic } from '../../types.ts'
+import type { HardwareSource, HardwareSourceDiagnostic, RtlTcpOptions } from '../../types.ts'
 import { HardwareDiagnostics } from './HardwareDiagnostics.tsx'
+import { RtlTcpForm } from './RtlTcpForm.tsx'
 import './hardware.css'
 
 export function HardwareSourcePanel({
@@ -14,7 +15,7 @@ export function HardwareSourcePanel({
   sources: HardwareSource[]
   diagnostics: HardwareSourceDiagnostic[]
   actionState: string
-  onStart: (source: HardwareSource) => void
+  onStart: (source: HardwareSource, rtlTcp?: RtlTcpOptions) => void
   onStop: (sourceId: string) => void
   onSimulate: (sourceId: string, scenario: string) => void
 }) {
@@ -32,6 +33,7 @@ export function HardwareSourcePanel({
               <div>
                 <strong>{source.name}</strong>
                 <span>{source.adapterName} / {source.inputKind} / {source.state}</span>
+                {source.endpoint ? <span>{source.endpoint}{source.deviceInfo ? ` · ${source.deviceInfo}` : ''}</span> : null}
               </div>
               <span>{source.ownerDecoderId ?? 'unowned'}</span>
             </div>
@@ -57,16 +59,27 @@ export function HardwareSourcePanel({
                 <dd>{source.metrics.reconnectCount}</dd>
               </div>
               <div>
-                <dt>SNR</dt>
-                <dd>{source.metrics.snrDb?.toFixed(1) ?? 'n/a'} dB</dd>
+                <dt>{source.metrics.signalLevelDbfs !== undefined ? 'Level' : 'SNR'}</dt>
+                <dd>
+                  {source.metrics.signalLevelDbfs !== undefined
+                    ? `${source.metrics.signalLevelDbfs.toFixed(1)} dBFS${source.metrics.isClipping ? ' (clipping)' : ''}`
+                    : `${source.metrics.snrDb?.toFixed(1) ?? 'n/a'} dB`}
+                </dd>
+              </div>
+              <div>
+                <dt>Buffers</dt>
+                <dd>{source.metrics.buffersReceived.toLocaleString()}</dd>
               </div>
             </dl>
             <p className="source-capabilities">
               {formatHz(source.capabilities.minimumSampleRateHz)}-{formatHz(source.capabilities.maximumSampleRateHz)} / {source.capabilities.streamFraming} / {source.capabilities.acknowledgesTuneCommands ? 'acknowledged control' : 'fire-and-forget control'}
             </p>
             {source.lastError ? <p className="panel-copy status-line">{source.lastError}</p> : null}
+            {source.id === 'rtl-tcp-local' ? <RtlTcpForm source={source} onConnect={(options) => onStart(source, options)} /> : null}
             <div className="scenario-actions hardware-actions">
-              <button type="button" onClick={() => onStart(source)} aria-label={`Start ${source.name}`}>start</button>
+              {source.id === 'rtl-tcp-local' ? null : (
+                <button type="button" onClick={() => onStart(source)} aria-label={`Start ${source.name}`}>start</button>
+              )}
               <button type="button" onClick={() => onStop(source.id)} aria-label={`Stop ${source.name}`}>stop</button>
               {['buffer-drop', 'reconnect', 'clipping', 'failure'].map((scenario) => (
                 <button key={scenario} type="button" onClick={() => onSimulate(source.id, scenario)} aria-label={`Simulate ${scenario} for ${source.name}`}>

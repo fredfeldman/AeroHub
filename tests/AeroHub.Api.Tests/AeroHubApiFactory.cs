@@ -8,7 +8,7 @@ namespace AeroHub.Api.Tests;
 /// Hosts the real API in-process with its data directory redirected to a throwaway
 /// temp folder, so integration tests never touch the operator's real settings or store.
 /// </summary>
-public sealed class AeroHubApiFactory : WebApplicationFactory<Program>
+public class AeroHubApiFactory : WebApplicationFactory<Program>
 {
     public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "aerohub-api-tests", Guid.NewGuid().ToString("N"));
 

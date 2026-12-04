@@ -138,6 +138,16 @@ export type ExternalDecoderProcess = {
   lastStartedAtUtc?: string
   lastStoppedAtUtc?: string
   lastError?: string
+  /** True for decoders AeroHub launches itself (dumphfdl, dumpvdl2). */
+  canLaunch?: boolean
+  executablePath?: string
+  arguments?: string
+  /** The OS process ID while the decoder is running. */
+  processId?: number
+  linesRead?: number
+  messagesPublished?: number
+  framesWithoutMessages?: number
+  lastOutputAtUtc?: string
 }
 
 export type ExternalDecoderDiagnostic = {
@@ -334,6 +344,9 @@ export type FeederStatus = {
   framesDropped: number
   lastSentAtUtc?: string
   lastError?: string
+  /** False for feeders AeroHub can't run (Beast needs raw Mode S frames). */
+  isAvailable?: boolean
+  unavailableReason?: string
 }
 
 export type FeederDiagnostic = {
@@ -506,6 +519,22 @@ export type HardwareSource = {
     lastBufferAtUtc?: string
   }
   lastError?: string
+  /** rtl_tcp: the host:port it connects to. */
+  endpoint?: string
+  /** rtl_tcp: what the server reported, e.g. "R820T, 29 gain steps". */
+  deviceInfo?: string
+  /** rtl_tcp gain last asked for, in dB; absent means automatic gain. */
+  gainDb?: number
+}
+
+/** Connection and tuning options for an rtl_tcp start. */
+export type RtlTcpOptions = {
+  host: string
+  port: number
+  frequencyMHz: number
+  sampleRateHz: number
+  /** Manual gain in dB; undefined means the tuner's automatic gain. */
+  gainDb?: number
 }
 
 export type HardwareSourceDiagnostic = {

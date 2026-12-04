@@ -1,0 +1,33 @@
+.feeder-target {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 8px 10px;
+  margin-top: 10px;
+}
+
+.feeder-target label {
+  display: grid;
+  gap: 4px;
+  color: #8fa2aa;
+  font-size: 13px;
+}
+
+.feeder-target input {
+  border: 1px solid #31414a;
+  background: #101a20;
+  color: #f4f7f8;
+  padding: 7px 9px;
+  font: inherit;
+}
+
+.feeder-target input:disabled {
+  color: #8fa2aa;
+}
+
+.feeder-target .scenario-actions {
+  grid-column: 1 / -1;
+}
+
+.feeder-unavailable {
+  opacity: 0.7;
+}

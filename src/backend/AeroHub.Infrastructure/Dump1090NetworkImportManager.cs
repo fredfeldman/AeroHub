@@ -227,8 +227,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             return;
         }
 
-        var current = _settingsStore.GetSettings();
-        _settingsStore.UpdateSettings(current with { Dump1090 = dump1090Settings });
+        _settingsStore.UpdateSettings(current => current with { Dump1090 = dump1090Settings });
     }
 
     private async Task RunPollLoopAsync(Uri uri, int pollIntervalSeconds, CancellationToken cancellationToken)

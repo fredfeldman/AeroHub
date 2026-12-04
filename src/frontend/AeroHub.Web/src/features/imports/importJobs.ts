@@ -76,11 +76,32 @@ function setStatus(live: LiveStores, key: string, text: string) {
   live.importStatus.set((current) => ({ ...current, [key]: text }))
 }
 
-export async function runImport(live: LiveStores, job: ImportJob) {
-  setStatus(live, job.statusKey, job.pending)
+/** The upload limit the backend enforces (ImportRules.MaximumUploadBytes). */
+export const MAXIMUM_UPLOAD_BYTES = 64 * 1024 * 1024
+
+/** Sends a chosen file as the raw request body, so the backend can stream it line by line. */
+function uploadFile(importId: string, file: File): Promise<Response> {
+  return fetch(`${apiPath`/api/imports/${importId}/upload`}?fileName=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-ndjson' },
+    body: file,
+  })
+}
+
+/**
+ * Runs an import: the bundled sample, or `file` when the operator chose one. Either way the
+ * result goes to the job's status line and the affected slices are re-read.
+ */
+export async function runImport(live: LiveStores, job: ImportJob, file?: File) {
+  if (file && file.size > MAXIMUM_UPLOAD_BYTES) {
+    setStatus(live, job.statusKey, `${file.name} is larger than the ${MAXIMUM_UPLOAD_BYTES / (1024 * 1024)} MB import limit`)
+    return
+  }
+
+  setStatus(live, job.statusKey, file ? `${job.pending} from ${file.name}` : job.pending)
 
   try {
-    const response = await send(apiPath`/api/imports/${job.importId}/start`)
+    const response = file ? await uploadFile(job.importId, file) : await send(apiPath`/api/imports/${job.importId}/start`)
 
     if (!response.ok) {
       throw new Error(`${job.failure} with ${response.status}`)

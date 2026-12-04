@@ -29,7 +29,7 @@ Open the local Vite URL shown in the terminal. The frontend proxies API and Sign
 - **Live RF:** View spectrum and waterfall displays, stream metrics, source health, and adapter diagnostics. Synthetic replay controls exercise the visualization at 1x, 5x, and 20x speeds.
 - **Messages:** Review recent normalized aviation messages, filter by confidence or warnings, inspect parsed ACARS and datalink fields, and copy the original payload. Message details retain transport, frequency, source, and parser warnings when available.
 - **Aircraft map and tracks:** Browse aircraft, Remote ID drone, and radiosonde positions alongside nearby radio navigation aids. Filter aircraft by class, altitude, position availability, and update age; select an aircraft to inspect it, follow its map position, and view its recent track. Export filtered aircraft data as CSV or GeoJSON.
-- **Imports:** Run the included ACARS, ADS-B/readsb, Remote ID, SATCOM, radiosonde, dumphfdl, and dumpvdl2 sample imports. Accepted and quarantined record counts, source provenance, and import diagnostics are surfaced in the console. A dump1090/readsb network connection can also be configured and monitored.
+- **Imports:** Run the included ACARS, ADS-B/readsb, Remote ID, SATCOM, radiosonde, dumphfdl, and dumpvdl2 sample imports, or import your own NDJSON file of any of those types. Accepted and quarantined record counts, source provenance, and import diagnostics are surfaced in the console. A dump1090/readsb network connection can also be configured and monitored.
 - **Remote ID observations:** Inspect individual decoded Basic ID, Location/Vector, and other reports, including identity, altitude reference, receiver metadata, validation state, and source-reported authentication when available. Recent observations are a bounded in-memory window; they are not persisted across backend restarts.
 - **Decoder and source operations:** Inspect decoder/import state, configure available source and frequency profiles, and view hardware-source and external-decoder health. Adapter diagnostics and simulated failure/reconnect scenarios help exercise operational status handling.
 - **WEFAX:** Inspect image lines and sync status, adjust polarity and slant, and replay complete or partial sample transmissions.
@@ -38,7 +38,7 @@ Open the local Vite URL shown in the terminal. The frontend proxies API and Sign
 
 ## Current Scope
 
-The console and backend workflows are implemented, but not every control represents a completed live RF decoder. Spectrum/waterfall and WEFAX replay are synthetic. The current hardware-source manager and external-decoder lifecycle controls include simulated behavior; connecting a source in the UI should not be taken as proof of live demodulation. Several import buttons load repository sample fixtures. Check the source state, diagnostics, and provenance shown in AeroHub when evaluating a particular data path.
+The console and backend workflows are implemented, but not every control represents a completed live RF decoder. Spectrum/waterfall and WEFAX replay are synthetic. dumphfdl and dumpvdl2 can be launched as real decoders, and the rtl_tcp source really connects and measures IQ, but that IQ is not demodulated yet. The file/audio source and the scenario buttons are simulated. Several import buttons load repository sample fixtures. Check the source state, diagnostics, and provenance shown in AeroHub when evaluating a particular data path.
 
 ## Current Plans
 

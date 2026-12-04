@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { apiPath, send } from '../../api/http.ts'
+import { apiPath, failureMessage, send } from '../../api/http.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { refresh, refreshInOrder } from '../../realtime/refresh.ts'
 import { useStore } from '../../realtime/store.ts'
@@ -20,7 +20,7 @@ export function FeederSection() {
       const response = await request()
 
       if (!response.ok) {
-        throw new Error(`${failure} with ${response.status}`)
+        throw new Error(await failureMessage(response, failure))
       }
 
       setActionState(done)
@@ -35,9 +35,11 @@ export function FeederSection() {
       feeders={feeders}
       diagnostics={diagnostics}
       actionState={actionState}
-      onStart={(feederId) => run(`Starting ${feederId}`, 'Feeder started', 'Feeder start failed', () => send('/api/feeders/start', { feederId }))}
+      onStart={(feederId, target) =>
+        run(`Starting ${feederId}`, 'Feeder started', 'Feeder start failed', () => send('/api/feeders/start', { feederId, ...target }))}
       onStop={(feederId) => run(`Stopping ${feederId}`, 'Feeder stopped', 'Feeder stop failed', () => send(apiPath`/api/feeders/${feederId}/stop`))}
-      onTest={(feederId) => run(`Sending test frame to ${feederId}`, 'Test frame sent', 'Feeder test failed', () => send(apiPath`/api/feeders/${feederId}/test`))}
+      onSendCurrent={(feederId) =>
+        run(`Sending current aircraft to ${feederId}`, 'Current aircraft sent', 'Sending current aircraft failed', () => send(apiPath`/api/feeders/${feederId}/test`))}
     />
   )
 }

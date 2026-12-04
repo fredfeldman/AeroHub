@@ -8,7 +8,7 @@ public class HardwareSourceManagerTests
     [Fact]
     public void GetSources_exposes_file_audio_and_rtl_tcp_capabilities()
     {
-        var manager = new SimulatedHardwareSourceManager(new TestClock());
+        var manager = new HardwareSourceManager(new TestClock());
 
         var sources = manager.GetSources();
 
@@ -27,7 +27,7 @@ public class HardwareSourceManagerTests
     [Fact]
     public async Task StartAsync_enforces_exclusive_source_ownership()
     {
-        var manager = new SimulatedHardwareSourceManager(new TestClock());
+        var manager = new HardwareSourceManager(new TestClock());
 
         var started = await manager.StartAsync(new HardwareSourceStartRequest("file-audio-iq", "acars-message-core", 48000, 24000, 136.8, true));
         var blocked = await manager.StartAsync(new HardwareSourceStartRequest("rtl-tcp-local", "wefax-core", 1024000, 200000, 137.1, true));
@@ -46,7 +46,7 @@ public class HardwareSourceManagerTests
     [InlineData("failure", SourceState.Failed, "HARDWARE_SOURCE_FAILED")]
     public async Task SimulateAsync_updates_metrics_and_diagnostics(string scenario, SourceState expectedState, string expectedDiagnostic)
     {
-        var manager = new SimulatedHardwareSourceManager(new TestClock());
+        var manager = new HardwareSourceManager(new TestClock());
 
         var result = await manager.SimulateAsync("file-audio-iq", scenario);
         var source = manager.GetSources().Single(source => source.Id == "file-audio-iq");
@@ -60,7 +60,7 @@ public class HardwareSourceManagerTests
     [Fact]
     public async Task StartAsync_rejects_unsupported_tuning_requests()
     {
-        var manager = new SimulatedHardwareSourceManager(new TestClock());
+        var manager = new HardwareSourceManager(new TestClock());
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             manager.StartAsync(new HardwareSourceStartRequest("rtl-tcp-local", "acars-message-core", 48000, 24000, 136.8, true)));

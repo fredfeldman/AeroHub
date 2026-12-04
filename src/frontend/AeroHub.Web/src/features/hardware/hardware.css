@@ -42,3 +42,35 @@
 .hardware-actions {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+
+.rtl-tcp-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin: 10px 0;
+}
+
+.rtl-tcp-form label {
+  display: grid;
+  gap: 4px;
+  color: #8fa2aa;
+  font-size: 13px;
+}
+
+.rtl-tcp-form input,
+.rtl-tcp-form select {
+  border: 1px solid #31414a;
+  background: #101a20;
+  color: #f4f7f8;
+  padding: 7px 9px;
+  font: inherit;
+}
+
+.rtl-tcp-form input:disabled,
+.rtl-tcp-form select:disabled {
+  color: #8fa2aa;
+}
+
+.rtl-tcp-form .action {
+  align-self: end;
+}

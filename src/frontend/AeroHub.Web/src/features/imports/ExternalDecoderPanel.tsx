@@ -1,4 +1,5 @@
 import type { ExternalDecoderDiagnostic, ExternalDecoderProcess } from '../../types.ts'
+import { DecoderLaunchForm, type DecoderLaunch } from './DecoderLaunchForm.tsx'
 import { ExternalDiagnostics } from './ExternalDiagnostics.tsx'
 import './imports.css'
 
@@ -7,11 +8,15 @@ export function ExternalDecoderPanel({
   diagnostics,
   stateText,
   onSimulate,
+  onStart,
+  onStop,
 }: {
   processes: ExternalDecoderProcess[]
   diagnostics: ExternalDecoderDiagnostic[]
   stateText: string
   onSimulate: (processId: string, scenario: string) => void
+  onStart: (processId: string, launch: DecoderLaunch) => void
+  onStop: (processId: string) => void
 }) {
   return (
     <section className="external-panel" aria-label="External decoder process state">
@@ -25,13 +30,20 @@ export function ExternalDecoderPanel({
           <article key={process.id}>
             <div>
               <strong>{process.name}</strong>
-              <span>{process.executableName} / {process.state}</span>
+              <span>{process.detectedVersion ?? process.executableName} / {process.state}</span>
               <span>restarts {process.restartCount}/{process.restartLimit}</span>
               {process.lastError ? <small>{process.lastError}</small> : null}
             </div>
-            <div className="scenario-actions">
+            {process.canLaunch ? <DecoderLaunchForm process={process} onStart={onStart} onStop={onStop} /> : null}
+            <div className="scenario-actions" aria-label={`Simulated scenarios for ${process.name}`}>
               {['start', 'crash', 'timeout', 'malformed-output', 'restart-limit'].map((scenario) => (
-                <button key={scenario} type="button" onClick={() => onSimulate(process.id, scenario)} aria-label={`Simulate ${scenario} for ${process.name}`}>
+                <button
+                  key={scenario}
+                  type="button"
+                  disabled={process.processId !== undefined}
+                  onClick={() => onSimulate(process.id, scenario)}
+                  aria-label={`Simulate ${scenario} for ${process.name}`}
+                >
                   {scenario}
                 </button>
               ))}

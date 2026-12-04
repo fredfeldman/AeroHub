@@ -8,4 +8,7 @@ public sealed record AcarsParserInput(
     DateTimeOffset ReceivedAtUtc,
     IngestionProvenance Provenance,
     double? FrequencyMHz,
-    string Transport);
+    string Transport,
+    // The aircraft the transport already identified (a decoder's registration or address);
+    // used when the payload text names none.
+    string? KnownAircraftIdentifier = null);

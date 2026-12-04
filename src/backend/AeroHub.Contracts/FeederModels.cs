@@ -32,7 +32,10 @@ public sealed record FeederStatusSnapshot(
     long BytesSent,
     long FramesDropped,
     DateTimeOffset? LastSentAtUtc,
-    string? LastError);
+    string? LastError,
+    // False for feeders AeroHub can't run yet; UnavailableReason says why.
+    bool IsAvailable = true,
+    string? UnavailableReason = null);
 
 public sealed record FeederStartRequest(
     string FeederId,
