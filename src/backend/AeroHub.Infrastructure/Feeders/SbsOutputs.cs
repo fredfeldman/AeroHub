@@ -65,6 +65,7 @@ internal sealed class SbsServerOutput(string host, int port, Func<DateTimeOffset
     private const int MaximumClients = 16;
     private readonly CancellationTokenSource _stop = new();
     private readonly List<Client> _clients = [];
+    private readonly object _lifecycle = new();
     private TcpListener? _listener;
     private Task _acceptLoop = Task.CompletedTask;
 
@@ -85,18 +86,29 @@ internal sealed class SbsServerOutput(string host, int port, Func<DateTimeOffset
             ? IPAddress.Loopback
             : IPAddress.TryParse(host, out var parsed) ? parsed : throw new InvalidOperationException($"'{host}' is not an IP address to listen on (use 127.0.0.1, or 0.0.0.0 for every interface).");
 
-        try
+        // Under the same lock as DisposeAsync: a feeder stopped while it was starting must not
+        // be left holding the port with nothing to close it.
+        lock (_lifecycle)
         {
-            _listener = new TcpListener(address, port);
-            _listener.Start();
-        }
-        catch (SocketException exception)
-        {
-            throw new InvalidOperationException($"Could not listen on {host}:{port}: {exception.Message}", exception);
+            if (_stop.IsCancellationRequested)
+            {
+                return Task.CompletedTask;
+            }
+
+            try
+            {
+                _listener = new TcpListener(address, port);
+                _listener.Start();
+            }
+            catch (SocketException exception)
+            {
+                throw new InvalidOperationException($"Could not listen on {host}:{port}: {exception.Message}", exception);
+            }
+
+            State = SourceState.Online;
+            _acceptLoop = AcceptAsync(_listener, _stop.Token);
         }
 
-        State = SourceState.Online;
-        _acceptLoop = AcceptAsync(_listener, _stop.Token);
         return Task.CompletedTask;
     }
 
@@ -116,8 +128,12 @@ internal sealed class SbsServerOutput(string host, int port, Func<DateTimeOffset
 
     public override async ValueTask DisposeAsync()
     {
-        _stop.Cancel();
-        _listener?.Stop();
+        lock (_lifecycle)
+        {
+            _stop.Cancel();
+            _listener?.Stop();
+        }
+
         Client[] clients;
 
         lock (_clients)
@@ -172,6 +188,11 @@ internal sealed class SbsServerOutput(string host, int port, Func<DateTimeOffset
 
             Report("Info", "FEEDER_CLIENT_CONNECTED", $"SBS client {remote} connected.");
             _ = ServeAsync(client, remote, token);
+
+            // Readers don't send anything, so without a read a reader that disconnects while no
+            // aircraft are flowing would stay listed (and count toward the limit) until the next
+            // write failed. When the peer closes, closing the client ends ServeAsync too.
+            _ = SbsSockets.WatchForCloseAsync(tcpClient, token).ContinueWith(_ => client.Close(), TaskScheduler.Default);
         }
     }
 
@@ -288,10 +309,28 @@ internal sealed class SbsOutboundOutput(string host, int port, Func<DateTimeOffs
                 Report("Info", "FEEDER_CONNECTED", $"Connected to {host}:{port}; pushing SBS-1.");
                 var stream = client.GetStream();
 
-                await foreach (var chunk in _queue.Reader.ReadAllAsync(token))
+                // The receiver never sends anything; a read that ends means it closed the
+                // connection, which a write would otherwise only notice once aircraft flow again.
+                using var connection = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var watcher = SbsSockets.WatchForCloseAsync(client, connection.Token)
+                    .ContinueWith(_ => connection.Cancel(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+                try
                 {
-                    await stream.WriteAsync(chunk.Bytes, token);
-                    CountSent(chunk);
+                    await foreach (var chunk in _queue.Reader.ReadAllAsync(connection.Token))
+                    {
+                        await stream.WriteAsync(chunk.Bytes, connection.Token);
+                        CountSent(chunk);
+                    }
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw new IOException("the receiver closed the connection");
+                }
+                finally
+                {
+                    connection.Cancel();
+                    await watcher.ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -328,6 +367,30 @@ internal sealed class SbsOutboundOutput(string host, int port, Func<DateTimeOffs
             {
                 _connected = false;
             }
+        }
+    }
+}
+
+internal static class SbsSockets
+{
+    /// <summary>
+    /// Completes when the peer closes the connection (or it fails, or the token is cancelled).
+    /// Anything the peer sends is read and ignored.
+    /// </summary>
+    public static async Task WatchForCloseAsync(TcpClient client, CancellationToken token)
+    {
+        var buffer = new byte[256];
+
+        try
+        {
+            var stream = client.GetStream();
+
+            while (await stream.ReadAsync(buffer, token) > 0)
+            {
+            }
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
+        {
         }
     }
 }

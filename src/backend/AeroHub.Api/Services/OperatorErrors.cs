@@ -16,7 +16,10 @@ public static class OperatorErrors
             {
                 await next(context);
             }
-            catch (InvalidOperationException exception) when (!context.Response.HasStarted)
+            // ObjectDisposedException is an InvalidOperationException too, but it means a service
+            // was used during shutdown (or after a race), not that the operator asked for
+            // something impossible: it stays a server error, without the raw message.
+            catch (InvalidOperationException exception) when (exception is not ObjectDisposedException && !context.Response.HasStarted)
             {
                 context.Response.Clear();
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;

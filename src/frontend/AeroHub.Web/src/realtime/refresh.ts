@@ -24,6 +24,7 @@ import type {
   StreamMetrics,
   WefaxDecoderState,
 } from '../types.ts'
+import { RECENT_REMOTE_ID_OBSERVATIONS } from './hubClient.ts'
 import type { LiveStores } from './liveStores.ts'
 import type { Store } from './store.ts'
 
@@ -34,6 +35,32 @@ async function load<T>(path: string, store: Store<T>, transform: (data: T) => T 
   if (data !== null) {
     store.set(transform(data))
   }
+}
+
+/**
+ * Re-reads a list the hub also updates item by item. Items the hub changed or added while the
+ * request was in flight are newer than the response, so they are kept; everything else comes
+ * from the response (including removals). Replacing the whole list dropped those updates
+ * until the next one for the same item.
+ */
+async function loadMerged<T>(path: string, store: Store<T[]>, key: (item: T) => string, sort: (items: T[]) => T[]) {
+  const before = new Map(store.get().map((item) => [key(item), item]))
+  const data = await getJson<T[]>(path)
+
+  if (data === null) {
+    return
+  }
+
+  const byKey = new Map(data.map((item) => [key(item), item]))
+
+  for (const item of store.get()) {
+    // Changed (or new) since the request started: the hub's copy wins.
+    if (before.get(key(item)) !== item) {
+      byKey.set(key(item), item)
+    }
+  }
+
+  store.set(sort([...byKey.values()]))
 }
 
 /**
@@ -51,10 +78,12 @@ export const refresh = {
   },
   importDiagnostics: (live: LiveStores) => load<ImportDiagnostic[]>('/api/imports/diagnostics', live.importDiagnostics, sortDiagnostics),
   streamMetrics: (live: LiveStores) => load<StreamMetrics | null>('/api/streams/synthetic/metrics', live.streamMetrics),
-  aircraftTracks: (live: LiveStores) => load<AircraftTrack[]>('/api/aircraft', live.aircraftTracks, sortAircraftTracks),
+  aircraftTracks: (live: LiveStores) =>
+    loadMerged<AircraftTrack>('/api/aircraft', live.aircraftTracks, (track) => track.aircraftIdentifier, sortAircraftTracks),
   remoteIdObservations: (live: LiveStores) =>
-    load<RemoteIdObservation[]>('/api/remote-id/observations?limit=100', live.remoteIdObservations, sortRemoteIdObservations),
-  sondeTracks: (live: LiveStores) => load<SondeTrack[]>('/api/sondes', live.sondeTracks, sortSondeTracks),
+    loadMerged<RemoteIdObservation>('/api/remote-id/observations?limit=100', live.remoteIdObservations, (observation) => observation.id, (observations) =>
+      sortRemoteIdObservations(observations).slice(0, RECENT_REMOTE_ID_OBSERVATIONS)),
+  sondeTracks: (live: LiveStores) => loadMerged<SondeTrack>('/api/sondes', live.sondeTracks, (sonde) => sonde.serial, sortSondeTracks),
   externalProcesses: (live: LiveStores) => load<ExternalDecoderProcess[]>('/api/external-decoders', live.externalProcesses, sortExternalProcesses),
   externalDiagnostics: (live: LiveStores) =>
     load<ExternalDecoderDiagnostic[]>('/api/external-decoders/diagnostics', live.externalDiagnostics, sortExternalDiagnostics),

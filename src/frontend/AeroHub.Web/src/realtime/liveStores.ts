@@ -54,6 +54,8 @@ export type LiveStores = {
   rf: RfStream
   /** Operator-set WEFAX invert/slant, reseeded whenever the hub reports decoder state. */
   wefaxControls: Store<WefaxControls>
+  /** WEFAX control requests still in flight; while any are, hub echoes don't reseed the controls. */
+  wefaxControlsPending: Store<number>
   /** Fetched over HTTP rather than pushed, but shared by several panels. */
   operatorDiagnostics: Store<OperatorDiagnostics | null>
   storageSnapshot: Store<StorageSnapshot | null>
@@ -90,6 +92,7 @@ export function createLiveStores(): LiveStores {
     decoderSettings: createStore<DecoderSettings | null>(null),
     rf: createRfStream(),
     wefaxControls: createStore<WefaxControls>({ isInverted: false, slantCorrection: 0 }),
+    wefaxControlsPending: createStore(0),
     operatorDiagnostics: createStore<OperatorDiagnostics | null>(null),
     storageSnapshot: createStore<StorageSnapshot | null>(null),
     navaids: createStore<Navaid[]>([]),

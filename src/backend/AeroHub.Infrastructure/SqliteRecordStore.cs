@@ -14,6 +14,9 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
 {
     private const int MaximumPositionSamplesPerAircraft = 500;
     private const int RetentionChunkRows = 5_000;
+    private const long IncrementalAutoVacuum = 2;
+    private const int VacuumChunkPages = 2_000;
+    private const long MinimumPagesForFullVacuum = 1_000;
     private readonly object _gate = new();
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly string _databasePath;
@@ -116,6 +119,9 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
     {
         using var command = _connection.CreateCommand();
         command.CommandText = """
+            -- Lets retention hand freed pages back to the disk (see ReclaimFreeSpace). Takes
+            -- effect at once for a new database; an older one is converted by its first VACUUM.
+            PRAGMA auto_vacuum = INCREMENTAL;
             PRAGMA journal_mode = WAL;
             -- In WAL mode NORMAL still can't corrupt the database on a crash; it only skips the
             -- disk sync on each commit (a power cut can lose the last moments of data). FULL made
@@ -612,6 +618,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         DeleteWhereBefore("aircraft_positions", "recorded_at_utc", trackCutoff);
         DeleteWhereBefore("sonde_tracks", "updated_at_utc", trackCutoff);
         DeleteWhereBefore("sonde_positions", "recorded_at_utc", trackCutoff);
+        ReclaimFreeSpace();
 
         return new StorageRetentionResult(messagesRemoved, tracksRemoved, diagnosticsRemoved, utcNow);
     }
@@ -738,6 +745,69 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 return total;
             }
         }
+    }
+
+    /// <summary>
+    /// Gives the pages retention freed back to the disk, so the file doesn't stay at its
+    /// largest size for good. With incremental auto-vacuum this is done a chunk at a time under
+    /// the lock; a database created before that setting gets one full VACUUM (which also turns
+    /// the setting on) once at least a quarter of it is free.
+    /// </summary>
+    private void ReclaimFreeSpace()
+    {
+        try
+        {
+            long autoVacuum, freePages, totalPages;
+
+            lock (_gate)
+            {
+                autoVacuum = ReadPragma("auto_vacuum");
+                freePages = ReadPragma("freelist_count");
+                totalPages = ReadPragma("page_count");
+            }
+
+            if (autoVacuum == IncrementalAutoVacuum)
+            {
+                while (freePages > 0)
+                {
+                    lock (_gate)
+                    {
+                        using var command = _connection.CreateCommand();
+                        command.CommandText = $"PRAGMA incremental_vacuum({VacuumChunkPages});";
+                        command.ExecuteNonQuery();
+                        var remaining = ReadPragma("freelist_count");
+
+                        if (remaining >= freePages)
+                        {
+                            return;
+                        }
+
+                        freePages = remaining;
+                    }
+                }
+            }
+            else if (freePages >= MinimumPagesForFullVacuum && freePages * 4 >= totalPages)
+            {
+                lock (_gate)
+                {
+                    using var command = _connection.CreateCommand();
+                    command.CommandText = "VACUUM;";
+                    command.ExecuteNonQuery();
+                }
+            }
+        }
+        catch (SqliteException exception)
+        {
+            // Only disk space is at stake; retention itself has already succeeded.
+            System.Diagnostics.Trace.TraceWarning($"AeroHub could not reclaim free space in the database: {exception.Message}");
+        }
+    }
+
+    private long ReadPragma(string name)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"PRAGMA {name};";
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private List<T> ReadPayloads<T>(SqliteCommand command)

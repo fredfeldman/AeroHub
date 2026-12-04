@@ -26,6 +26,10 @@ public sealed class SignalRMessageBroadcaster(
     public const string AircraftBatchEvent = "aircraft.batch";
     public const int DefaultAircraftBatchIntervalMilliseconds = 250;
 
+    // The tick's sends go out one after another; a connection that has stopped reading would
+    // otherwise hold up every client's updates until SignalR times it out (30 s).
+    private static readonly TimeSpan TickSendTimeout = TimeSpan.FromSeconds(5);
+
     // Aircraft tracks update far faster than a browser needs to redraw them (every poll, for
     // every aircraft in view). They are coalesced per aircraft and sent as one batch per tick.
     private readonly CoalescingBuffer<AircraftTrackSnapshot> _aircraftUpdates = new();
@@ -132,11 +136,16 @@ public sealed class SignalRMessageBroadcaster(
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                await FlushAircraftUpdatesAsync().ConfigureAwait(false);
-                await FlushSondeUpdatesAsync().ConfigureAwait(false);
-                await FlushRecentAsync(_messages, "message.received", message => message.Id).ConfigureAwait(false);
-                await FlushRecentAsync(_importDiagnostics, "import.diagnostic", diagnostic => diagnostic.Id).ConfigureAwait(false);
-                await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id).ConfigureAwait(false);
+                // Shutdown cancels the tick's sends too, so StopAsync doesn't wait on a stuck client.
+                using var tick = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                tick.CancelAfter(TickSendTimeout);
+                var token = tick.Token;
+
+                await FlushAircraftUpdatesAsync(token).ConfigureAwait(false);
+                await FlushSondeUpdatesAsync(token).ConfigureAwait(false);
+                await FlushRecentAsync(_messages, "message.received", message => message.Id, token).ConfigureAwait(false);
+                await FlushRecentAsync(_importDiagnostics, "import.diagnostic", diagnostic => diagnostic.Id, token).ConfigureAwait(false);
+                await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -144,21 +153,21 @@ public sealed class SignalRMessageBroadcaster(
         }
     }
 
-    private Task FlushAircraftUpdatesAsync()
+    private Task FlushAircraftUpdatesAsync(CancellationToken cancellationToken)
     {
         var batch = _aircraftUpdates.Drain();
-        return batch.Count == 0 ? Task.CompletedTask : BroadcastAsync(AircraftBatchEvent, batch, $"{batch.Count} aircraft");
+        return batch.Count == 0 ? Task.CompletedTask : BroadcastAsync(AircraftBatchEvent, batch, $"{batch.Count} aircraft", cancellationToken);
     }
 
-    private async Task FlushSondeUpdatesAsync()
+    private async Task FlushSondeUpdatesAsync(CancellationToken cancellationToken)
     {
         foreach (var track in _sondeUpdates.Drain())
         {
-            await BroadcastAsync("sonde.updated", track, track.Serial).ConfigureAwait(false);
+            await BroadcastAsync("sonde.updated", track, track.Serial, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async Task FlushRecentAsync<T>(RecentBuffer<T> buffer, string eventName, Func<T, string> id)
+    private async Task FlushRecentAsync<T>(RecentBuffer<T> buffer, string eventName, Func<T, string> id, CancellationToken cancellationToken)
     {
         var (items, skipped) = buffer.Drain();
 
@@ -169,7 +178,7 @@ public sealed class SignalRMessageBroadcaster(
 
         foreach (var item in items)
         {
-            await BroadcastAsync(eventName, item, id(item)).ConfigureAwait(false);
+            await BroadcastAsync(eventName, item, id(item), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -275,11 +284,17 @@ public sealed class SignalRMessageBroadcaster(
         _ = BroadcastAsync("alert.cleared", alert, alert.Id);
     }
 
-    private async Task BroadcastAsync<T>(string eventName, T payload, string payloadId)
+    private async Task BroadcastAsync<T>(string eventName, T payload, string payloadId, CancellationToken cancellationToken = default)
     {
         try
         {
-            await hubContext.Clients.All.SendAsync(eventName, payload);
+            await hubContext.Clients.All.SendAsync(eventName, payload, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A client too slow to take this tick's updates (or shutdown); the rest of the tick
+            // is skipped the same way, and the next tick carries the newer state.
+            logger.LogDebug("Gave up sending {EventName} payload {PayloadId} within the tick.", eventName, payloadId);
         }
         catch (Exception exception)
         {

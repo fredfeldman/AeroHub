@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using AeroHub.Contracts;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
+using AeroHub.Infrastructure.ExternalDecoders;
 using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
@@ -215,7 +216,11 @@ public sealed class FileNdjsonImportManager(
         var noteworthy = 0; // rejections and records kept with a warning
         var lineNumber = 0;
 
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        // An over-long line is cut at one character past the limit as it is read (and then
+        // rejected), so an upload with no newlines is never held as one huge string.
+        var lines = new BoundedLineReader(reader, ImportRules.MaximumRecordBytes);
+
+        while (await lines.ReadLineAsync(cancellationToken) is { } line)
         {
             lineNumber++;
 

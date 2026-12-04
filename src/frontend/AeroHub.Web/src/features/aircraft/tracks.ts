@@ -1,7 +1,11 @@
 import type { AircraftTrack, RemoteIdObservation } from '../../types.ts'
 
+// One collator for every sort: localeCompare builds a new one per comparison, and the list is
+// re-sorted on every aircraft batch.
+const collator = new Intl.Collator()
+
 export function sortAircraftTracks(tracks: AircraftTrack[]) {
-  return [...tracks].sort((left, right) => (left.callsign ?? left.aircraftIdentifier).localeCompare(right.callsign ?? right.aircraftIdentifier))
+  return [...tracks].sort((left, right) => collator.compare(left.callsign ?? left.aircraftIdentifier, right.callsign ?? right.aircraftIdentifier))
 }
 
 /**

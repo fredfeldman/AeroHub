@@ -54,12 +54,23 @@ public sealed class TrackPersistenceWriter : IDisposable
         }
         catch (ChannelClosedException)
         {
-            // Shut down: nothing will drain the queue any more, so save it here.
-            _recordStore.SaveTrackBatch([track], position is null ? [] : [position]);
+            // Shut down: nothing will drain the queue any more, so save it here. The store may
+            // be closed already; the track is still live in memory, so don't fail the caller.
+            try
+            {
+                _recordStore.SaveTrackBatch([track], position is null ? [] : [position]);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"AeroHub could not save the track for {track.AircraftIdentifier} during shutdown: {exception.Message}");
+            }
         }
     }
 
-    /// <summary>Completes once everything queued before the call has been saved.</summary>
+    /// <summary>
+    /// Completes once everything queued before the call has been written. Fails with an
+    /// <see cref="IOException"/> if a batch could not be saved since the previous flush.
+    /// </summary>
     public Task FlushAsync()
     {
         var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,7 +103,11 @@ public sealed class TrackPersistenceWriter : IDisposable
         {
             try
             {
-                _loop.Wait(DisposeTimeout);
+                if (!_loop.Wait(DisposeTimeout))
+                {
+                    // The store is closed next, so whatever is still queued will not be saved.
+                    Trace.TraceError($"AeroHub stopped waiting for queued track saves after {DisposeTimeout.TotalSeconds:0} s; {_queue.Reader.Count} write(s) may be lost.");
+                }
             }
             catch (AggregateException)
             {
@@ -107,6 +122,7 @@ public sealed class TrackPersistenceWriter : IDisposable
         var tracks = new Dictionary<string, AircraftTrackSnapshot>(StringComparer.OrdinalIgnoreCase);
         var positions = new List<AircraftPositionSample>();
         var flushes = new List<TaskCompletionSource>();
+        string? failure = null; // the last failed save since the previous flush
 
         while (await reader.WaitToReadAsync().ConfigureAwait(false))
         {
@@ -142,18 +158,30 @@ public sealed class TrackPersistenceWriter : IDisposable
                     // The tracks stay live in memory; only their saved copy is behind. Keep
                     // going so one bad batch (a locked or full disk) doesn't stop all saving.
                     Trace.TraceError($"AeroHub could not save {tracks.Count} aircraft track(s): {exception.Message}");
+                    failure = exception.Message;
                 }
 
                 tracks.Clear();
                 positions.Clear();
             }
 
-            foreach (var flush in flushes)
+            if (flushes.Count > 0)
             {
-                flush.TrySetResult();
-            }
+                foreach (var flush in flushes)
+                {
+                    if (failure is null)
+                    {
+                        flush.TrySetResult();
+                    }
+                    else
+                    {
+                        flush.TrySetException(new IOException($"Some aircraft tracks could not be saved: {failure}"));
+                    }
+                }
 
-            flushes.Clear();
+                flushes.Clear();
+                failure = null;
+            }
         }
     }
 

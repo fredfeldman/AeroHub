@@ -39,6 +39,7 @@ export function WefaxPanel() {
 
   async function updateControls(nextInverted: boolean, nextSlant: number) {
     live.wefaxControls.set({ isInverted: nextInverted, slantCorrection: nextSlant })
+    live.wefaxControlsPending.set((pending) => pending + 1)
 
     // Dragging the slider sends a request per step; only the last one's reply is applied.
     try {
@@ -58,6 +59,8 @@ export function WefaxPanel() {
       }
     } catch (error) {
       setControlsError(error instanceof Error ? error.message : 'Could not change the WEFAX controls')
+    } finally {
+      live.wefaxControlsPending.set((pending) => pending - 1)
     }
   }
 

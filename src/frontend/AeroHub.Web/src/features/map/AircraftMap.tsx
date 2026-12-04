@@ -332,8 +332,9 @@ export function AircraftMap({
       const CLUSTER_RADIUS_PX = 50
 
       for (const track of validTracks) {
-        // An aircraft in an emergency is never hidden inside a group marker.
-        if (isEmergencyTrack(track)) {
+        // An aircraft in an emergency is never hidden inside a group marker, nor is the
+        // selected one: picking it from the list must pan to it, open its popup and follow it.
+        if (isEmergencyTrack(track) || track.aircraftIdentifier === selectedAircraftId) {
           renderAircraftMarker(track)
           continue
         }

@@ -35,7 +35,7 @@ import { upsertBy } from './store.ts'
 
 const RECENT_MESSAGES = 25
 const RECENT_DIAGNOSTICS = 25
-const RECENT_REMOTE_ID_OBSERVATIONS = 100
+export const RECENT_REMOTE_ID_OBSERVATIONS = 100
 const WEFAX_LINE_HISTORY = 140
 
 export type HubCallbacks = {
@@ -86,8 +86,12 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
 
   handle<WefaxDecoderState>('wefax.state', (state) => {
     stores.wefaxState.set(state)
-    // A pushed decoder state also reseeds the operator's invert/slant controls.
-    stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
+    // A pushed decoder state also reseeds the operator's invert/slant controls, but not while
+    // the operator is changing them: each slider step's echo would arrive after newer local
+    // steps and make the slider jump back during a drag.
+    if (stores.wefaxControlsPending.get() === 0) {
+      stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
+    }
   })
   handle<WefaxLineBatch>('wefax.lines', (batch) => {
     stores.wefaxState.set(batch.state)

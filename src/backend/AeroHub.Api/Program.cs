@@ -207,10 +207,11 @@ app.MapGet("/api/remote-id/observations", (IRemoteIdObservationStore observation
 .WithName("GetRemoteIdObservations")
 .WithOpenApi();
 
-app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, int limit = 300) =>
+app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, CancellationToken cancellationToken, int limit = 300) =>
 {
-    // Positions are saved in the background; include the ones still queued.
-    await aircraftTrackStore.FlushAsync();
+    // Positions are saved in the background; include the ones still queued, but don't keep the
+    // console waiting on a long backlog: past the timeout, return what is already saved.
+    await TrackFlush.TryAsync(aircraftTrackStore, TrackFlush.HistoryTimeout, cancellationToken);
     return recordStore.GetPositionHistory(aircraftIdentifier, limit);
 })
 .WithName("GetAircraftPositionHistory")
@@ -394,9 +395,9 @@ app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IClock cl
 .WithName("ApplyStorageRetention")
 .WithOpenApi();
 
-app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IClock clock, string exportName = "manual-snapshot") =>
+app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IClock clock, CancellationToken cancellationToken, string exportName = "manual-snapshot") =>
 {
-    await aircraftTrackStore.FlushAsync();
+    await TrackFlush.TryAsync(aircraftTrackStore, TrackFlush.ExportTimeout, cancellationToken);
     return recordStore.ExportSnapshot(exportName, clock.UtcNow);
 })
 .WithName("ExportStorageSnapshot")

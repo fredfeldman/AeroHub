@@ -311,6 +311,13 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
         }
 
         var frequencyMHz = request.FrequencyMHz ?? source.Metrics.TunedFrequencyMHz ?? 1090;
+
+        // The saved frequency comes from the settings file, which isn't range-checked; outside the
+        // tuner's range the rtl_tcp command would overflow and tune somewhere arbitrary.
+        if (!(frequencyMHz >= source.Capabilities.MinimumFrequencyMHz && frequencyMHz <= source.Capabilities.MaximumFrequencyMHz))
+        {
+            throw new InvalidOperationException($"Frequency {frequencyMHz} MHz is outside {source.Name} tuning range.");
+        }
         var session = new RtlTcpSession(source.Id, host, port, request.SampleRateHz, frequencyMHz, request.GainDb);
 
         lock (_gate)
@@ -332,18 +339,23 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
         {
             // Stop was pressed while connecting: StopAsync already removed the session and
             // set the source Offline, so this isn't a failure to report.
+            // The token source isn't disposed on these paths: a Stop racing this one may still
+            // be about to cancel it.
             if (session.Cancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
-                session.Cancellation.Dispose();
                 return GetSource(source.Id);
             }
 
             lock (_gate)
             {
+                // Stop may have taken the session already; then it owns the source's state.
+                if (!(_sessions.TryGetValue(source.Id, out var registered) && ReferenceEquals(registered, session)))
+                {
+                    return GetSource(source.Id);
+                }
+
                 _sessions.Remove(source.Id);
             }
-
-            session.Cancellation.Dispose();
             var message = exception is OperationCanceledException && !cancellationToken.IsCancellationRequested
                 ? $"rtl_tcp at {session.Endpoint} did not answer within {ConnectTimeout.TotalSeconds:0} s."
                 : $"Could not connect to rtl_tcp at {session.Endpoint}: {exception.Message}";
@@ -380,11 +392,27 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
                 LastBufferAtUtc = null,
             },
         };
-        SetSource(online);
+        // Published only while this session is still the registered one, under the lock Stop
+        // removes it with: a Stop that landed after the connect then finds the reader to wait
+        // for, and one that landed before it isn't overwritten by a phantom "Online".
+        lock (_gate)
+        {
+            if (!(_sessions.TryGetValue(source.Id, out var registered) && ReferenceEquals(registered, session))
+                || session.Cancellation.IsCancellationRequested)
+            {
+                session.Detach();
+                return _sources[source.Id];
+            }
+
+            _sources[source.Id] = online;
+            session.Reader = Task.Run(() => StreamRtlTcpAsync(session));
+        }
+
+        // The stored state, not "online": a Stop may already have replaced it.
+        SourceStateChanged?.Invoke(this, GetSource(source.Id));
         PersistSourceSettings();
         AddDiagnostic(source.Id, "Info", "HARDWARE_SOURCE_STARTED",
             $"Connected to rtl_tcp at {session.Endpoint} ({info.Describe()}); tuned to {frequencyMHz:0.000###} MHz at {request.SampleRateHz:0} S/s, gain {(request.GainDb is { } gain ? $"{gain:0.#} dB" : "auto")}.");
-        session.Reader = Task.Run(() => StreamRtlTcpAsync(session));
         return online;
     }
 

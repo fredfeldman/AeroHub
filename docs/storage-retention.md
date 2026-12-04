@@ -56,6 +56,8 @@ Current retention policies are day-based:
 
 Retention rewrites the JSONL files after removing expired records.
 
+In SQLite, retention deletes in chunks of 5,000 rows, taking the store's lock one chunk at a time, and then gives the freed pages back to the disk. New databases use `auto_vacuum = INCREMENTAL`, and retention runs `PRAGMA incremental_vacuum` a chunk at a time. A database created before that setting gets one full `VACUUM` (which also switches it to incremental) the first time at least a quarter of its pages are free. Writes wait while that one-off `VACUUM` runs.
+
 ## Query Reliability
 
 The store maintains in-memory indexes for current process queries:

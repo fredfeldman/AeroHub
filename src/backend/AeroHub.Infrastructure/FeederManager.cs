@@ -151,7 +151,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
             throw;
         }
 
-        var updated = GetFeeder(feeder.Id) with
+        FeederStatusSnapshot? updated = GetFeeder(feeder.Id) with
         {
             State = output.State,
             Host = host,
@@ -164,7 +164,28 @@ public sealed class FeederManager : IFeederManager, IDisposable
             LastSentAtUtc = null,
             LastError = null,
         };
-        SetFeeder(updated);
+
+        // A Stop that took the output while it was starting owns the feeder's state; publish
+        // "running" only while this output is still the registered one.
+        lock (_gate)
+        {
+            if (!(_outputs.TryGetValue(feeder.Id, out var registered) && ReferenceEquals(registered, output)))
+            {
+                updated = null;
+            }
+            else
+            {
+                _feeders[feeder.Id] = updated;
+            }
+        }
+
+        if (updated is null)
+        {
+            await output.DisposeAsync();
+            return GetFeeder(feeder.Id);
+        }
+
+        FeederStateChanged?.Invoke(this, GetFeeder(feeder.Id));
         PersistFeederSettings();
         AddDiagnostic(feeder.Id, "Info", "FEEDER_STARTED", feeder.Mode == FeederMode.ServerListener
             ? $"Serving SBS-1 on {host}:{port}."

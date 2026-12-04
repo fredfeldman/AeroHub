@@ -81,7 +81,7 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
                 _statusHeardAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
             }
 
-            normalized = ApplyStaleState(track);
+            normalized = ApplyStaleState(track) with { StatusHeardAtUtc = StatusHeardAfter(track.AircraftIdentifier, track.UpdatedAtUtc) };
             _tracks[track.AircraftIdentifier] = normalized;
 
             // Queued under the lock so each aircraft's writes keep their order.
@@ -134,7 +134,7 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             }
 
             // The position and its time stay as they were; only the status is newer.
-            updated = existing with { Squawk = squawk, Emergency = emergency };
+            updated = existing with { Squawk = squawk, Emergency = emergency, StatusHeardAtUtc = StatusHeardAfter(aircraftIdentifier, existing.UpdatedAtUtc) };
             _tracks[aircraftIdentifier] = updated;
 
             // Saved too, so a restart doesn't bring back the old squawk (and an ended emergency).
@@ -194,6 +194,11 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             if (!_tracks.TryGetValue(persisted.AircraftIdentifier, out var existing) || existing.UpdatedAtUtc < persisted.UpdatedAtUtc)
             {
                 _tracks[persisted.AircraftIdentifier] = persisted;
+
+                if (persisted.StatusHeardAtUtc is { } statusHeardAt)
+                {
+                    _statusHeardAt[persisted.AircraftIdentifier] = statusHeardAt;
+                }
             }
         }
     }
@@ -209,6 +214,12 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             _tracks.Remove(identifier);
             _statusHeardAt.Remove(identifier);
         }
+    }
+
+    /// <summary>The status's own time, when it is newer than the track's position.</summary>
+    private DateTimeOffset? StatusHeardAfter(string aircraftIdentifier, DateTimeOffset updatedAtUtc)
+    {
+        return _statusHeardAt.TryGetValue(aircraftIdentifier, out var heardAt) && heardAt > updatedAtUtc ? heardAt : null;
     }
 
     private AircraftTrackSnapshot ApplyStaleState(AircraftTrackSnapshot track)

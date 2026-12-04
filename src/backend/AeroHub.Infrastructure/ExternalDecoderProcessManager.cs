@@ -24,6 +24,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     private const int MaximumArgumentLength = 2000;
     private const int MaximumOutputLineLength = 64 * 1024;
     private const int DuplicateWindow = 500;
+    private static readonly TimeSpan DuplicateMaxAge = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StableRunTime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan StatePublishInterval = TimeSpan.FromSeconds(1);
     private static readonly HashSet<string> LaunchableDecoders = new(StringComparer.OrdinalIgnoreCase) { "dumphfdl", "dumpvdl2" };
@@ -159,7 +160,23 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             FramesWithoutMessages = 0,
         });
         PersistSettings(current.Id, executablePath, arguments, autoStart: true);
-        running.Supervisor = Task.Run(() => SuperviseAsync(current.Id, running));
+
+        // A Stop may have removed this run while the state above was being recorded. The
+        // supervisor is only started while the run is still registered, under the same lock
+        // Stop removes it with, so Stop either finds the supervisor to wait for or there is none.
+        lock (_gate)
+        {
+            if (_running.TryGetValue(current.Id, out var registered) && ReferenceEquals(registered, running))
+            {
+                running.Supervisor = Task.Run(() => SuperviseAsync(current.Id, running));
+                return Task.FromResult(GetProcess(current.Id));
+            }
+        }
+
+        // Stopped before it began: undo the "Starting" state and the auto-start that Stop's own
+        // updates may have run ahead of.
+        PersistSettings(current.Id, executablePath, arguments, autoStart: false);
+        SetProcess(GetProcess(current.Id) with { State = SourceState.Offline, ProcessId = null, LastStoppedAtUtc = _clock.UtcNow });
         return Task.FromResult(GetProcess(current.Id));
     }
 
@@ -465,7 +482,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         var stderr = ReadStandardErrorAsync(processId, process);
         var output = new OutputState(
             running,
-            new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow),
+            new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow, DuplicateMaxAge),
             new ImportSourceDefinition(
                 $"live-{processId}",
                 $"{processId} live decoder",
@@ -658,7 +675,11 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         string? lastLine = null;
         var reported = 0;
 
-        while (await process.StandardError.ReadLineAsync() is { } line)
+        // At most about 1 KB of a line is held, so a decoder that writes progress with bare
+        // carriage returns, or never ends a line, can't grow one string without limit.
+        var reader = new BoundedLineReader(process.StandardError, 1024);
+
+        while (await reader.ReadLineAsync() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line))
             {

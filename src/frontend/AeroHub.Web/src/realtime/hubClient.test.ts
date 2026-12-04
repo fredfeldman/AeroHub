@@ -100,6 +100,17 @@ describe('registerHubHandlers', () => {
     expect(stores.wefaxControls.get()).toEqual({ isInverted: true, slantCorrection: 1.5 })
   })
 
+  it('does not reseed the controls from hub echoes while a control change is in flight', () => {
+    const { stores, emit } = setup()
+    // The operator has dragged the slider to 3; the echo of an earlier step (1) arrives late.
+    stores.wefaxControls.set({ isInverted: false, slantCorrection: 3 })
+    stores.wefaxControlsPending.set(1)
+    emit('wefax.state', { syncState: 'Locked', isInverted: false, slantCorrection: 1 } as unknown as WefaxDecoderState)
+
+    expect(stores.wefaxControls.get()).toEqual({ isInverted: false, slantCorrection: 3 })
+    expect(stores.wefaxState.get()?.slantCorrection).toBe(1)
+  })
+
   it('leaves the controls alone when only lines arrive', () => {
     const { stores, emit } = setup()
     stores.wefaxControls.set({ isInverted: true, slantCorrection: 2 })
