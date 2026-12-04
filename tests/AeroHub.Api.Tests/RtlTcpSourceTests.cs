@@ -118,6 +118,66 @@ public sealed class RtlTcpSourceTests
         await manager.StopAsync("rtl-tcp-local");
     }
 
+    [Fact]
+    public async Task Stopping_while_connecting_leaves_the_source_offline_not_failed()
+    {
+        // Accepts the connection but never sends the greeting, so the start waits.
+        var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+
+        try
+        {
+            using var manager = new HardwareSourceManager(new SystemClock());
+            var start = manager.StartAsync(Request(((IPEndPoint)silent.LocalEndpoint).Port));
+            using var accepted = await silent.AcceptTcpClientAsync();
+            await WaitUntil(() => Rtl(manager).State == SourceState.Starting);
+
+            await manager.StopAsync("rtl-tcp-local");
+            await start;
+
+            Assert.Equal(SourceState.Offline, Rtl(manager).State);
+            Assert.DoesNotContain(manager.GetDiagnostics(20), diagnostic => diagnostic.Code == "HARDWARE_SOURCE_CONNECT_FAILED");
+        }
+        finally
+        {
+            silent.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task The_chosen_gain_is_remembered_and_auto_is_saved_as_auto()
+    {
+        var directory = Directory.CreateTempSubdirectory("aerohub-rtl-gain-").FullName;
+
+        try
+        {
+            await using var server = FakeRtlTcpServer.Start();
+            var settings = new JsonSettingsStore(directory);
+
+            using (var manager = new HardwareSourceManager(new SystemClock(), settings))
+            {
+                await manager.StartAsync(Request(server.Port, gainDb: 29.7));
+                await manager.StopAsync("rtl-tcp-local");
+            }
+
+            using (var reloaded = new HardwareSourceManager(new SystemClock(), new JsonSettingsStore(directory)))
+            {
+                Assert.Equal(29.7, Rtl(reloaded).GainDb);
+                await reloaded.StartAsync(Request(server.Port, gainDb: null));
+                await reloaded.StopAsync("rtl-tcp-local");
+            }
+
+            var saved = new JsonSettingsStore(directory).GetSettings().HardwareSources.Single(source => source.SourceId == "rtl-tcp-local");
+            Assert.Null(saved.GainDb);
+            Assert.True(saved.AgcEnabled);
+            Assert.Null(Rtl(new HardwareSourceManager(new SystemClock(), new JsonSettingsStore(directory))).GainDb);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static HardwareSourceStartRequest Request(int port, double? gainDb = null) =>
         new("rtl-tcp-local", "wideband-rf-monitor", 1_024_000, 200_000, 1090, true, "127.0.0.1", port, gainDb);
 

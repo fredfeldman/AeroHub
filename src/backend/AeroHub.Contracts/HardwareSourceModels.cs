@@ -38,7 +38,9 @@ public sealed record HardwareSourceSnapshot(
     string? LastError,
     // Where a network source connects (rtl_tcp: host:port) and what the device reported.
     string? Endpoint = null,
-    string? DeviceInfo = null);
+    string? DeviceInfo = null,
+    // The rtl_tcp gain last asked for, in dB; null means automatic gain.
+    double? GainDb = null);
 
 public sealed record HardwareSourceDiagnostic(
     string Id,

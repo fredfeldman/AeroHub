@@ -12,7 +12,7 @@ export function DecoderSettingsSection() {
   const settings = useStore(live.decoderSettings)
   const [actionState, setActionState] = useState('Idle')
 
-  async function save(newSettings: DecoderSettings) {
+  async function save(newSettings: DecoderSettings): Promise<boolean> {
     setActionState('Saving settings…')
 
     try {
@@ -26,8 +26,10 @@ export function DecoderSettingsSection() {
       setActionState('Settings saved')
       logActivity(live, 'Decoder settings updated & persisted')
       await refresh.settings(live)
+      return true
     } catch (error) {
       setActionState(error instanceof Error ? error.message : 'Save failed')
+      return false
     }
   }
 

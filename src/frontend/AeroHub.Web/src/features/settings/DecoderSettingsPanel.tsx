@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { DecoderSettings } from '../../types.ts'
+import { applyFormFields } from './settingsDraft.ts'
 import './settings.css'
 
 export function DecoderSettingsPanel({
@@ -9,15 +10,22 @@ export function DecoderSettingsPanel({
 }: {
   settings: DecoderSettings | null
   actionState: string
-  onSave: (settings: DecoderSettings) => void
+  /** Resolves true once the settings are saved. */
+  onSave: (settings: DecoderSettings) => Promise<boolean>
 }) {
-  const [draft, setDraft] = useState<DecoderSettings | null>(settings)
+  // Until the operator edits something the form shows the live settings, which other panels
+  // update in the background; after an edit it shows the draft, so those updates can't wipe
+  // unsaved changes.
+  const [draft, setDraft] = useState<DecoderSettings | null>(null)
+  const shown = draft ?? settings
 
-  useEffect(() => {
-    setDraft(settings)
-  }, [settings])
+  async function save() {
+    if (settings && shown && (await onSave(applyFormFields(settings, shown)))) {
+      setDraft(null)
+    }
+  }
 
-  if (!draft) {
+  if (!shown) {
     return (
       <article className="panel settings-panel" id="settings">
         <div className="panel-heading">
@@ -46,8 +54,8 @@ export function DecoderSettingsPanel({
               type="number"
               min="1"
               max="120"
-              value={draft.staleTrackTimeoutMinutes}
-              onChange={(e) => setDraft({ ...draft, staleTrackTimeoutMinutes: Number(e.target.value) })}
+              value={shown.staleTrackTimeoutMinutes}
+              onChange={(e) => setDraft({ ...shown, staleTrackTimeoutMinutes: Number(e.target.value) })}
             />
           </label>
         </div>
@@ -58,16 +66,16 @@ export function DecoderSettingsPanel({
             Default IOC
             <input
               type="number"
-              value={draft.wefax.ioc}
-              onChange={(e) => setDraft({ ...draft, wefax: { ...draft.wefax, ioc: Number(e.target.value) } })}
+              value={shown.wefax.ioc}
+              onChange={(e) => setDraft({ ...shown, wefax: { ...shown.wefax, ioc: Number(e.target.value) } })}
             />
           </label>
           <label className="settings-field">
             Line Rate (RPM)
             <input
               type="number"
-              value={draft.wefax.lineRateRpm}
-              onChange={(e) => setDraft({ ...draft, wefax: { ...draft.wefax, lineRateRpm: Number(e.target.value) } })}
+              value={shown.wefax.lineRateRpm}
+              onChange={(e) => setDraft({ ...shown, wefax: { ...shown.wefax, lineRateRpm: Number(e.target.value) } })}
             />
           </label>
         </div>
@@ -78,16 +86,16 @@ export function DecoderSettingsPanel({
             Default Host
             <input
               type="text"
-              value={draft.dump1090.host ?? ''}
-              onChange={(e) => setDraft({ ...draft, dump1090: { ...draft.dump1090, host: e.target.value } })}
+              value={shown.dump1090.host ?? ''}
+              onChange={(e) => setDraft({ ...shown, dump1090: { ...shown.dump1090, host: e.target.value } })}
               placeholder="e.g. 192.168.50.23"
             />
           </label>
           <label className="settings-field checkbox-field">
             <input
               type="checkbox"
-              checked={draft.dump1090.autoConnect}
-              onChange={(e) => setDraft({ ...draft, dump1090: { ...draft.dump1090, autoConnect: e.target.checked } })}
+              checked={shown.dump1090.autoConnect}
+              onChange={(e) => setDraft({ ...shown, dump1090: { ...shown.dump1090, autoConnect: e.target.checked } })}
             />
             Auto-connect on backend startup
           </label>
@@ -95,7 +103,7 @@ export function DecoderSettingsPanel({
       </div>
 
       <div className="settings-actions">
-        <button className="action" type="button" onClick={() => onSave(draft)}>
+        <button className="action" type="button" onClick={() => void save()}>
           Save Settings
         </button>
         <span className="status-line">{actionState}</span>

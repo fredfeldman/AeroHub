@@ -17,7 +17,7 @@ export function RtlTcpForm({ source, onConnect }: { source: HardwareSource; onCo
   const [port, setPort] = useState(saved.port)
   const [frequency, setFrequency] = useState(String(source.metrics.tunedFrequencyMHz ?? 1090))
   const [sampleRate, setSampleRate] = useState(SAMPLE_RATES.includes(source.metrics.configuredSampleRateHz) ? source.metrics.configuredSampleRateHz : 2_048_000)
-  const [gain, setGain] = useState('')
+  const [gain, setGain] = useState(source.gainDb === undefined ? '' : String(source.gainDb))
   const connected = source.state === 'Online' || source.state === 'Degraded' || source.state === 'Starting'
 
   return (

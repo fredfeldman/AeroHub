@@ -165,6 +165,43 @@ public sealed class ExternalDecoderProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task A_decoder_that_reaches_its_restart_limit_no_longer_auto_starts()
+    {
+        var executable = WriteFakeDecoder("dumpvdl2", keepRunning: false);
+        var settings = new JsonSettingsStore(Path.Combine(_directory, "settings"));
+        var clock = new SystemClock();
+        using var manager = new ExternalDecoderProcessManager(clock, new InMemoryMessageBus(), new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new MessageSequence(), settings)
+        {
+            RestartDelay = TimeSpan.FromMilliseconds(20),
+        };
+
+        await manager.StartAsync("dumpvdl2", new ExternalDecoderStartRequest(executable, "--gain 40"));
+        Assert.True(Saved(settings).AutoStart);
+        await WaitUntil(() => manager.GetProcesses().Single(process => process.Id == "dumpvdl2").State == SourceState.Failed);
+
+        var saved = Saved(settings);
+        Assert.False(saved.AutoStart);
+        Assert.Equal(executable, saved.ExecutablePath);
+        Assert.Equal("--gain 40", saved.Arguments);
+
+        static ExternalDecoderSettings Saved(JsonSettingsStore store) => store.GetSettings().ExternalDecoders!.Single(entry => entry.ProcessId == "dumpvdl2");
+    }
+
+    [Fact]
+    public async Task A_stop_whose_request_is_cancelled_still_records_the_decoder_as_stopped()
+    {
+        var executable = WriteFakeDecoder("dumphfdl", keepRunning: true);
+        using var manager = CreateManager(new InMemoryMessageBus());
+        await manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(executable, string.Empty));
+        await WaitUntil(() => manager.GetProcesses().Single(process => process.Id == "dumphfdl").ProcessId is not null);
+
+        var stopped = await manager.StopAsync("dumphfdl", new CancellationToken(canceled: true));
+
+        Assert.Equal(SourceState.Offline, stopped.State);
+        Assert.Null(stopped.ProcessId);
+    }
+
+    [Fact]
     public async Task Only_the_named_decoder_executable_can_be_launched()
     {
         using var manager = CreateManager(new InMemoryMessageBus());

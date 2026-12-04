@@ -299,11 +299,9 @@ app.MapPost("/api/imports/{importId}/upload", async (HttpContext context, string
         sizeLimit.MaxRequestBodySize = ImportRules.MaximumUploadBytes;
     }
 
-    if (context.Request.ContentLength > ImportRules.MaximumUploadBytes)
+    if (UploadLimits.Check(context.Request.ContentLength) is { } refused)
     {
-        return Results.Problem(
-            $"Import files are limited to {ImportRules.MaximumUploadBytes / (1024 * 1024)} MB.",
-            statusCode: StatusCodes.Status413PayloadTooLarge);
+        return refused;
     }
 
     return Results.Ok(await importManager.ImportFileAsync(importId, context.Request.Body, fileName ?? "file", cancellationToken));

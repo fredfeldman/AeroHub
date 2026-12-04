@@ -54,6 +54,8 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             _sources[def.Id] = def with
             {
                 Endpoint = def.Id == RtlTcpSourceId ? $"{saved?.Host ?? DefaultRtlTcpHost}:{saved?.Port ?? DefaultRtlTcpPort}" : null,
+                // Older versions saved 0 dB for every source whatever was chosen, so 0 reads as auto.
+                GainDb = def.Id == RtlTcpSourceId && saved is { AgcEnabled: false, GainDb: > 0 } ? saved.GainDb : null,
                 Metrics = def.Metrics with
                 {
                     TunedFrequencyMHz = freq,
@@ -310,7 +312,7 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             }
         }
 
-        SetSource(source with { State = SourceState.Starting, Endpoint = session.Endpoint, OwnerDecoderId = request.DecoderId, LastError = null });
+        SetSource(source with { State = SourceState.Starting, Endpoint = session.Endpoint, GainDb = request.GainDb, OwnerDecoderId = request.DecoderId, LastError = null });
         RtlTcpDongleInfo info;
 
         try
@@ -319,6 +321,14 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
         }
         catch (Exception exception) when (IsConnectionFailure(exception) || exception is OperationCanceledException)
         {
+            // Stop was pressed while connecting: StopAsync already removed the session and
+            // set the source Offline, so this isn't a failure to report.
+            if (session.Cancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                session.Cancellation.Dispose();
+                return GetSource(source.Id);
+            }
+
             lock (_gate)
             {
                 _sessions.Remove(source.Id);
@@ -726,8 +736,8 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
                 s.Id,
                 s.Metrics.TunedFrequencyMHz,
                 s.Metrics.ConfiguredSampleRateHz,
-                0.0,
-                false,
+                s.GainDb,
+                s.GainDb is null,
                 ParseEndpoint(s.Endpoint).Host,
                 ParseEndpoint(s.Endpoint).Port
             )).ToList();

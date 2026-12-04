@@ -523,6 +523,8 @@ export type HardwareSource = {
   endpoint?: string
   /** rtl_tcp: what the server reported, e.g. "R820T, 29 gain steps". */
   deviceInfo?: string
+  /** rtl_tcp gain last asked for, in dB; absent means automatic gain. */
+  gainDb?: number
 }
 
 /** Connection and tuning options for an rtl_tcp start. */

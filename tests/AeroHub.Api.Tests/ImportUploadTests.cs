@@ -1,10 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using AeroHub.Api.Services;
 using AeroHub.Contracts;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
+using AeroHub.Infrastructure.Imports;
+using Microsoft.AspNetCore.Http;
 
 namespace AeroHub.Api.Tests;
 
@@ -78,6 +81,17 @@ public class ImportUploadEndpointTests(AeroHubApiFactory factory) : IClassFixtur
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(1, result!.AcceptedRecords);
         Assert.Equal(0, result.RejectedRecords);
+    }
+
+    [Theory]
+    [InlineData(null, StatusCodes.Status411LengthRequired)]
+    [InlineData(ImportRules.MaximumUploadBytes + 1, StatusCodes.Status413PayloadTooLarge)]
+    public void Uploads_without_a_length_or_over_the_limit_are_refused_before_reading(long? contentLength, int expectedStatus)
+    {
+        var refused = Assert.IsAssignableFrom<IStatusCodeHttpResult>(UploadLimits.Check(contentLength));
+
+        Assert.Equal(expectedStatus, refused.StatusCode);
+        Assert.Null(UploadLimits.Check(ImportRules.MaximumUploadBytes));
     }
 
     [Fact]

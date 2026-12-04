@@ -129,7 +129,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         var arguments = request.Arguments is null ? current.Arguments ?? string.Empty : request.Arguments.Trim();
         ValidateArguments(arguments);
         var resolvedPath = ResolveExecutable(current.Id, executablePath);
-        var running = new RunningDecoder(resolvedPath, arguments);
+        var running = new RunningDecoder(resolvedPath, arguments, executablePath);
 
         lock (_gate)
         {
@@ -174,7 +174,9 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
             try
             {
-                await running.Supervisor.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                // Not the request's token: once the decoder is killed, the state below must be
+                // recorded even if the caller has gone away.
+                await running.Supervisor.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
             }
             catch (TimeoutException)
             {
@@ -374,6 +376,9 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                     LastError = exitDescription,
                 });
                 AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"{processId} reached its restart limit. Last exit: {exitDescription}");
+
+                // Don't crash-loop again on every launch of AeroHub; the operator restarts it.
+                PersistSettings(processId, running.ExecutablePathAsEntered, running.Arguments, autoStart: false);
                 return;
             }
 
@@ -662,9 +667,12 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         DiagnosticReceived?.Invoke(this, diagnostic);
     }
 
-    private sealed class RunningDecoder(string executablePath, string arguments)
+    private sealed class RunningDecoder(string executablePath, string arguments, string executablePathAsEntered)
     {
         public string ExecutablePath { get; } = executablePath;
+
+        /// <summary>What the operator typed (e.g. a bare name found on PATH), which is what gets saved.</summary>
+        public string ExecutablePathAsEntered { get; } = executablePathAsEntered;
 
         public string Arguments { get; } = arguments;
 

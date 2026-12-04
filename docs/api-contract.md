@@ -42,7 +42,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `GET /api/imports`: decoded-data import sources and their state.
 - `GET /api/imports/diagnostics?limit=50`: import diagnostics.
 - `POST /api/imports/{importId}/start`: run an import over its bundled sample (for example `local-remote-id-json`).
-- `POST /api/imports/{importId}/upload?fileName=capture.ndjson`: run the same import over an operator-chosen file. The request body is the raw NDJSON (one JSON record per line, up to 64 MB); `fileName` is used only for provenance (`upload:{fileName}:{line}`). Returns `ImportReplayResult`.
+- `POST /api/imports/{importId}/upload?fileName=capture.ndjson`: run the same import over an operator-chosen file. The request body is the raw NDJSON (one JSON record per line, up to 64 MB); `fileName` is used only for provenance (`upload:{fileName}:{line}`). The request must carry a `Content-Length` (411 without one, 413 over 64 MB), so an oversize file is refused before any record is imported. Returns `ImportReplayResult`.
 - `GET /api/imports/dump1090/status`, `GET /api/imports/dump1090/diagnostics?limit=50`
 - `POST /api/imports/dump1090/connect` (body: `Dump1090ConnectionRequest`), `POST /api/imports/dump1090/disconnect`
 
