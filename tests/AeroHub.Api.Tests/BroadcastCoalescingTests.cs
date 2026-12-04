@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using AeroHub.Api.Services;
 using AeroHub.Contracts;
 using AeroHub.Core;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -46,7 +47,21 @@ public class CoalescingBufferTests
     }
 }
 
-public class AircraftBatchBroadcastTests(AeroHubApiFactory factory) : IClassFixture<AeroHubApiFactory>
+/// <summary>
+/// A batch interval long enough that the burst below lands in a few flushes even on a slow CI
+/// machine, where each track update (with its SQLite write) can take longer than the default
+/// 250 ms window divided by the number of aircraft.
+/// </summary>
+public sealed class SlowAircraftBatchApiFactory : AeroHubApiFactory
+{
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.UseSetting("SignalR:AircraftBatchIntervalMilliseconds", "2000");
+    }
+}
+
+public class AircraftBatchBroadcastTests(SlowAircraftBatchApiFactory factory) : IClassFixture<SlowAircraftBatchApiFactory>
 {
     [Fact]
     public async Task A_burst_of_track_updates_reaches_clients_as_coalesced_batches()
