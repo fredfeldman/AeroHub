@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest'
+import type { AircraftTrack, NormalizedAviationMessage, WefaxDecoderState, WefaxImageLine } from '../types.ts'
+import { registerHubHandlers } from './hubClient.ts'
+import { createLiveStores } from './liveStores.ts'
+
+function setup() {
+  const handlers = new Map<string, (payload: never) => void>()
+  const stores = createLiveStores()
+  registerHubHandlers((event, handler) => handlers.set(event, handler), stores)
+  const emit = (event: string, payload: unknown) => {
+    const handler = handlers.get(event)
+    if (!handler) throw new Error(`No handler for ${event}`)
+    handler(payload as never)
+  }
+  return { stores, emit }
+}
+
+function track(id: string, altitudeFeet?: number) {
+  return { aircraftIdentifier: id, altitudeFeet } as AircraftTrack
+}
+
+describe('registerHubHandlers', () => {
+  it('merges aircraft batches into the snapshot', () => {
+    const { stores, emit } = setup()
+    emit('aircraft.snapshot', [track('A00000', 1000)])
+    emit('aircraft.batch', [track('A00000', 2000), track('B00000')])
+
+    const tracks = stores.aircraftTracks.get()
+    expect(tracks).toHaveLength(2)
+    expect(tracks.find((item) => item.aircraftIdentifier === 'A00000')?.altitudeFeet).toBe(2000)
+  })
+
+  it('keeps only the 25 most recent messages', () => {
+    const { stores, emit } = setup()
+    for (let index = 0; index < 30; index++) {
+      emit('message.received', { id: `m${index}`, sequence: index, warnings: [] } as unknown as NormalizedAviationMessage)
+    }
+    expect(stores.messages.get()).toHaveLength(25)
+    expect(stores.messages.get()[0].id).toBe('m29')
+  })
+
+  it('stores WEFAX state and reseeds the invert/slant controls from it', () => {
+    const { stores, emit } = setup()
+    const state = { syncState: 'Locked', isInverted: true, slantCorrection: 1.5 } as unknown as WefaxDecoderState
+    emit('wefax.state', state)
+
+    expect(stores.wefaxState.get()).toBe(state)
+    expect(stores.wefaxControls.get()).toEqual({ isInverted: true, slantCorrection: 1.5 })
+  })
+
+  it('leaves the controls alone when only lines arrive', () => {
+    const { stores, emit } = setup()
+    stores.wefaxControls.set({ isInverted: true, slantCorrection: 2 })
+    emit('wefax.lines', { state: { isInverted: false, slantCorrection: 0 }, lines: [] })
+
+    expect(stores.wefaxControls.get()).toEqual({ isInverted: true, slantCorrection: 2 })
+  })
+
+  it('caps the WEFAX line history at 140 lines', () => {
+    const { stores, emit } = setup()
+    const lines = Array.from({ length: 150 }, (_, index) => ({ lineNumber: index }) as unknown as WefaxImageLine)
+    emit('wefax.lines', { state: null, lines })
+
+    expect(stores.wefaxLines.get()).toHaveLength(140)
+    expect((stores.wefaxLines.get()[0] as unknown as { lineNumber: number }).lineNumber).toBe(10)
+  })
+
+  it('pushes spectrum frames to the RF stream, not a React store', () => {
+    const { stores, emit } = setup()
+    const frame = { bins: [1, 2, 3] }
+    emit('spectrum.frame', frame)
+    expect(stores.rf.getFrame()).toBe(frame)
+  })
+})

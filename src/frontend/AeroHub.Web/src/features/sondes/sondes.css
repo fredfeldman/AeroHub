@@ -1,0 +1,27 @@
+.sonde-panel .sonde-card {
+  padding: 10px 12px;
+  background: #111e24;
+  border: 1px solid #23343a;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.sonde-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.sonde-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: #283a42;
+  color: #e5c07b;
+  letter-spacing: 0.5px;
+}

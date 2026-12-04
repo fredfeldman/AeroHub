@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
 
@@ -335,7 +336,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 continue;
             }
 
-            if (!IsValidCoordinate(entry.Lat, entry.Lon))
+            if (!ImportRules.IsValidCoordinate(entry.Lat, entry.Lon))
             {
                 Quarantine("IMPORT_ADSB_INVALID_POSITION", "invalid coordinates", hex, rawReference);
                 continue;
@@ -415,11 +416,6 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     private static double? ParseAltBaro(JsonElement? raw)
     {
         return raw is { ValueKind: JsonValueKind.Number } element && element.TryGetDouble(out var value) ? value : null;
-    }
-
-    private static bool IsValidCoordinate(double? latitude, double? longitude)
-    {
-        return latitude is >= -90 and <= 90 && longitude is >= -180 and <= 180;
     }
 
     private void StopLoop()

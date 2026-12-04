@@ -1,0 +1,192 @@
+import { HubConnectionBuilder, HubConnectionState } from '@microsoft/signalr'
+import { mergeAircraftTracks, sortAircraftTracks, sortRemoteIdObservations } from '../features/aircraft/tracks.ts'
+import { sortFeederDiagnostics } from '../features/feeders/sorting.ts'
+import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardware/sorting.ts'
+import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
+import { sortMessages } from '../features/messages/sortMessages.ts'
+import { sortSondeTracks } from '../features/sondes/sorting.ts'
+import type {
+  AircraftTrack,
+  DecoderSettings,
+  Dump1090ConnectionSnapshot,
+  ExternalDecoderDiagnostic,
+  ExternalDecoderProcess,
+  FeederDiagnostic,
+  FeederStatus,
+  HardwareSource,
+  HardwareSourceDiagnostic,
+  ImportDiagnostic,
+  ImportState,
+  NormalizedAviationMessage,
+  RemoteIdObservation,
+  SondeTrack,
+  SpectrumFrame,
+  StreamMetrics,
+  WaterfallRows,
+  WefaxDecoderState,
+  WefaxLineBatch,
+} from '../types.ts'
+import { logActivity, type LiveStores } from './liveStores.ts'
+import { upsertBy } from './store.ts'
+
+const RECENT_MESSAGES = 25
+const RECENT_DIAGNOSTICS = 25
+const RECENT_REMOTE_ID_OBSERVATIONS = 100
+const WEFAX_LINE_HISTORY = 140
+
+export type HubCallbacks = {
+  onStateChange(state: HubConnectionState): void
+}
+
+const byId = (item: { id: string }) => item.id
+
+/** Routes every hub event into the live stores. Exported for tests. */
+export function registerHubHandlers(on: (event: string, handler: (payload: never) => void) => void, stores: LiveStores) {
+  const handle = <T,>(event: string, handler: (payload: T) => void) => on(event, handler as (payload: never) => void)
+
+  handle<NormalizedAviationMessage[]>('message.snapshot', (snapshot) => stores.messages.set(sortMessages(snapshot)))
+  handle<NormalizedAviationMessage>('message.received', (message) =>
+    stores.messages.set((current) => upsertBy(current, message, byId, sortMessages, RECENT_MESSAGES)))
+
+  handle<ImportDiagnostic[]>('import.diagnostic.snapshot', (snapshot) => stores.importDiagnostics.set(sortDiagnostics(snapshot)))
+  handle<ImportDiagnostic>('import.diagnostic', (diagnostic) =>
+    stores.importDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortDiagnostics, RECENT_DIAGNOSTICS)))
+  handle<ImportState>('import.updated', (updated) =>
+    stores.catalog.set((current) => ({
+      ...current,
+      imports: [...current.imports.filter((item) => item.id !== updated.id), updated].sort((left, right) => left.id.localeCompare(right.id)),
+    })))
+
+  handle<SpectrumFrame>('spectrum.frame', (frame) => stores.rf.pushFrame(frame))
+  handle<WaterfallRows>('waterfall.rows', (rows) => stores.rf.pushRows(rows.rows))
+  handle<StreamMetrics>('stream.metrics', (metrics) => stores.streamMetrics.set(metrics))
+
+  handle<AircraftTrack[]>('aircraft.snapshot', (snapshot) => stores.aircraftTracks.set(sortAircraftTracks(snapshot)))
+  // The backend coalesces track updates and sends the latest per aircraft a few times a
+  // second, so a busy sky costs one store update per batch rather than one per aircraft.
+  handle<AircraftTrack[]>('aircraft.batch', (batch) => stores.aircraftTracks.set((current) => mergeAircraftTracks(current, batch)))
+
+  handle<RemoteIdObservation[]>('remote-id.observation.snapshot', (snapshot) => stores.remoteIdObservations.set(sortRemoteIdObservations(snapshot)))
+  handle<RemoteIdObservation>('remote-id.observation', (observation) =>
+    stores.remoteIdObservations.set((current) => upsertBy(current, observation, byId, sortRemoteIdObservations, RECENT_REMOTE_ID_OBSERVATIONS)))
+
+  handle<SondeTrack[]>('sonde.snapshot', (snapshot) => stores.sondeTracks.set(sortSondeTracks(snapshot)))
+  handle<SondeTrack>('sonde.updated', (track) => stores.sondeTracks.set((current) => upsertBy(current, track, (item) => item.serial, sortSondeTracks)))
+
+  handle<ExternalDecoderProcess[]>('external.snapshot', (snapshot) => stores.externalProcesses.set(sortExternalProcesses(snapshot)))
+  handle<ExternalDecoderProcess>('external.updated', (updated) =>
+    stores.externalProcesses.set((current) => upsertBy(current, updated, byId, sortExternalProcesses)))
+  handle<ExternalDecoderDiagnostic[]>('external.diagnostic.snapshot', (snapshot) => stores.externalDiagnostics.set(sortExternalDiagnostics(snapshot)))
+  handle<ExternalDecoderDiagnostic>('external.diagnostic', (diagnostic) =>
+    stores.externalDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortExternalDiagnostics, RECENT_DIAGNOSTICS)))
+
+  handle<WefaxDecoderState>('wefax.state', (state) => {
+    stores.wefaxState.set(state)
+    // A pushed decoder state also reseeds the operator's invert/slant controls.
+    stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
+  })
+  handle<WefaxLineBatch>('wefax.lines', (batch) => {
+    stores.wefaxState.set(batch.state)
+    stores.wefaxLines.set((current) => [...current, ...batch.lines].slice(-WEFAX_LINE_HISTORY))
+  })
+
+  handle<HardwareSource[]>('hardware.snapshot', (snapshot) => stores.hardwareSources.set(sortHardwareSources(snapshot)))
+  handle<HardwareSource>('hardware.updated', (updated) => stores.hardwareSources.set((current) => upsertBy(current, updated, byId, sortHardwareSources)))
+  handle<HardwareSourceDiagnostic[]>('hardware.diagnostic.snapshot', (snapshot) => stores.hardwareDiagnostics.set(sortHardwareDiagnostics(snapshot)))
+  handle<HardwareSourceDiagnostic>('hardware.diagnostic', (diagnostic) =>
+    stores.hardwareDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortHardwareDiagnostics, RECENT_DIAGNOSTICS)))
+
+  handle<Dump1090ConnectionSnapshot>('dump1090.snapshot', (snapshot) => stores.dump1090Status.set(snapshot))
+  handle<Dump1090ConnectionSnapshot>('dump1090.updated', (snapshot) => stores.dump1090Status.set(snapshot))
+  handle<ImportDiagnostic[]>('dump1090.diagnostic.snapshot', (snapshot) => stores.dump1090Diagnostics.set(sortDiagnostics(snapshot)))
+  handle<ImportDiagnostic>('dump1090.diagnostic', (diagnostic) =>
+    stores.dump1090Diagnostics.set((current) => upsertBy(current, diagnostic, byId, sortDiagnostics, RECENT_DIAGNOSTICS)))
+
+  handle<FeederStatus[]>('feeder.snapshot', (snapshot) => stores.feeders.set(snapshot))
+  handle<FeederStatus>('feeder.updated', (updated) =>
+    stores.feeders.set((current) => [...current.filter((item) => item.id !== updated.id), updated].sort((a, b) => a.id.localeCompare(b.id))))
+  handle<FeederDiagnostic[]>('feeder.diagnostic.snapshot', (snapshot) => stores.feederDiagnostics.set(sortFeederDiagnostics(snapshot)))
+  handle<FeederDiagnostic>('feeder.diagnostic', (diagnostic) =>
+    stores.feederDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortFeederDiagnostics, RECENT_DIAGNOSTICS)))
+
+  handle<DecoderSettings>('settings.snapshot', (snapshot) => stores.decoderSettings.set(snapshot))
+  handle<DecoderSettings>('settings.updated', (updated) => stores.decoderSettings.set(updated))
+}
+
+/** Connects to the hub, feeds the stores, and requests snapshots on (re)connect. Returns a disposer. */
+export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => void {
+  let disposed = false
+  const connection = new HubConnectionBuilder()
+    .withUrl('/hubs/aerohub')
+    .withAutomaticReconnect()
+    .build()
+
+  registerHubHandlers((event, handler) => connection.on(event, handler), stores)
+
+  connection.onreconnecting(() => {
+    if (!disposed) {
+      callbacks.onStateChange(HubConnectionState.Reconnecting)
+      logActivity(stores, 'Live updates disconnected, reconnecting…')
+    }
+  })
+  connection.onreconnected(() => {
+    if (!disposed) {
+      callbacks.onStateChange(HubConnectionState.Connected)
+      logActivity(stores, 'Live updates reconnected')
+    }
+    void requestSnapshots()
+  })
+  connection.onclose(() => {
+    if (!disposed) {
+      callbacks.onStateChange(HubConnectionState.Disconnected)
+    }
+  })
+
+  async function requestSnapshots() {
+    await connection.invoke('GetRecentMessages', 50)
+    await connection.invoke('GetRecentImportDiagnostics', 50)
+    await connection.invoke('GetStreamMetrics')
+    await connection.invoke('GetAircraftTracks')
+    await connection.invoke('GetRemoteIdObservations', 100)
+    await connection.invoke('GetSondeTracks')
+    await connection.invoke('GetExternalDecoderProcesses')
+    await connection.invoke('GetExternalDecoderDiagnostics', 50)
+    await connection.invoke('GetWefaxState')
+    await connection.invoke('GetHardwareSources')
+    await connection.invoke('GetHardwareSourceDiagnostics', 50)
+    await connection.invoke('GetDump1090Status')
+    await connection.invoke('GetDump1090Diagnostics', 50)
+    await connection.invoke('GetFeeders')
+    await connection.invoke('GetFeederDiagnostics', 50)
+    await connection.invoke('GetSettings')
+  }
+
+  async function start() {
+    try {
+      await connection.start()
+
+      if (disposed) {
+        await connection.stop()
+        return
+      }
+
+      callbacks.onStateChange(connection.state)
+      await requestSnapshots()
+    } catch {
+      if (!disposed) {
+        callbacks.onStateChange(HubConnectionState.Disconnected)
+      }
+    }
+  }
+
+  // Deferred so React StrictMode's mount/unmount/mount doesn't start two connections.
+  const startHandle = setTimeout(() => {
+    void start()
+  }, 0)
+
+  return () => {
+    disposed = true
+    clearTimeout(startHandle)
+    void connection.stop()
+  }
+}

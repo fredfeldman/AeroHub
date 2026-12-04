@@ -1,0 +1,493 @@
+import L from 'leaflet'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ALLEN_TX_CENTER, MILES_TO_METERS } from '../../lib/geo.ts'
+import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
+import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon, type IconSpec } from './icons.ts'
+import { aircraftPopup, clusterPopup, navaidPopup, sondePopup } from './popups.ts'
+import { recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
+
+const RANGE_RING_MILES = [50, 100, 150, 200]
+
+const MAP_VIEW_STORAGE_KEY = 'aerohub-map-view'
+
+type MarkerSpec = {
+  latLng: L.LatLngExpression
+  icon: IconSpec
+  opacity: number
+  zIndexOffset: number
+  popup(): HTMLElement
+  onClick(): void
+}
+
+/** A marker plus what it was last drawn from, so an update touches only what changed. */
+type MarkerEntry = {
+  marker: L.Marker
+  iconKey: string
+  opacity: number
+  zIndexOffset: number
+  popup(): HTMLElement
+  onClick(): void
+}
+
+/** Creates or updates one marker. Popups are built only when opened, or when open and stale. */
+function syncMarker(map: L.Map, markers: Map<string, MarkerEntry>, id: string, spec: MarkerSpec) {
+  const entry = markers.get(id)
+
+  if (!entry) {
+    const created: MarkerEntry = { ...spec, iconKey: spec.icon.key, marker: L.marker(spec.latLng, { icon: spec.icon.build(), opacity: spec.opacity, zIndexOffset: spec.zIndexOffset }) }
+    // Both read through the entry, so they always use the latest data and handler.
+    created.marker.bindPopup(() => created.popup()).on('click', () => created.onClick()).addTo(map)
+    markers.set(id, created)
+    return
+  }
+
+  const latLng = L.latLng(spec.latLng)
+
+  if (!entry.marker.getLatLng().equals(latLng)) {
+    entry.marker.setLatLng(latLng)
+  }
+
+  if (entry.iconKey !== spec.icon.key) {
+    entry.marker.setIcon(spec.icon.build())
+    entry.iconKey = spec.icon.key
+  }
+
+  if (entry.opacity !== spec.opacity) {
+    entry.marker.setOpacity(spec.opacity)
+    entry.opacity = spec.opacity
+  }
+
+  if (entry.zIndexOffset !== spec.zIndexOffset) {
+    entry.marker.setZIndexOffset(spec.zIndexOffset)
+    entry.zIndexOffset = spec.zIndexOffset
+  }
+
+  entry.popup = spec.popup
+  entry.onClick = spec.onClick
+
+  if (entry.marker.isPopupOpen()) {
+    entry.marker.getPopup()?.update()
+  }
+}
+
+export function AircraftMap({
+  tracks,
+  sondes = [],
+  navaids = [],
+  selectedAircraftId,
+  onSelectAircraft,
+  showFlightTrack,
+  showRangeRings,
+  showNavaids,
+  showClustering = true,
+  followSelectedAircraft,
+}: {
+  tracks: AircraftTrack[]
+  sondes?: SondeTrack[]
+  navaids?: Navaid[]
+  selectedAircraftId: string | null
+  onSelectAircraft: (identifier: string) => void
+  showFlightTrack: boolean
+  showRangeRings: boolean
+  showNavaids: boolean
+  showClustering?: boolean
+  followSelectedAircraft: boolean
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const mapRef = useRef<L.Map | null>(null)
+  const markersRef = useRef<Map<string, MarkerEntry>>(new Map())
+  const historyRef = useRef<Map<string, TrackHistoryEntry[]>>(new Map())
+  const trackLineRef = useRef<L.Polyline | null>(null)
+  const rangeRingsRef = useRef<L.LayerGroup | null>(null)
+  const playbackMarkerRef = useRef<L.CircleMarker | null>(null)
+  const [playbackMinutesAgo, setPlaybackMinutesAgo] = useState(0)
+
+  useEffect(() => {
+    setPlaybackMinutesAgo(0)
+  }, [selectedAircraftId])
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) {
+      return
+    }
+
+    let initialCenter: [number, number] = ALLEN_TX_CENTER
+    let initialZoom = 9
+
+    try {
+      const savedView = localStorage.getItem(MAP_VIEW_STORAGE_KEY)
+
+      if (savedView) {
+        const parsed = JSON.parse(savedView) as { lat: number; lng: number; zoom: number }
+        initialCenter = [parsed.lat, parsed.lng]
+        initialZoom = parsed.zoom
+      }
+    } catch {
+      // Ignore a corrupt/unavailable saved view and fall back to the default center.
+    }
+
+    const map = L.map(containerRef.current, {
+      center: initialCenter,
+      zoom: initialZoom,
+    })
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map)
+
+    map.on('moveend zoomend', () => {
+      const center = map.getCenter()
+
+      try {
+        localStorage.setItem(MAP_VIEW_STORAGE_KEY, JSON.stringify({ lat: center.lat, lng: center.lng, zoom: map.getZoom() }))
+      } catch {
+        // Best-effort persistence; ignore storage failures (e.g. private browsing quotas).
+      }
+    })
+
+    mapRef.current = map
+
+    const resizeObserver = new ResizeObserver(() => map.invalidateSize())
+    resizeObserver.observe(containerRef.current)
+
+    return () => {
+      resizeObserver.disconnect()
+      map.remove()
+      mapRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+
+    if (!map) {
+      return
+    }
+
+    if (rangeRingsRef.current) {
+      rangeRingsRef.current.remove()
+      rangeRingsRef.current = null
+    }
+
+    if (!showRangeRings) {
+      return
+    }
+
+    const group = L.layerGroup()
+
+    for (const miles of RANGE_RING_MILES) {
+      L.circle(ALLEN_TX_CENTER, {
+        radius: miles * MILES_TO_METERS,
+        color: '#4b6d75',
+        weight: 1,
+        fill: false,
+        dashArray: '4 6',
+        interactive: false,
+      }).addTo(group)
+
+      const labelPoint = L.latLng(ALLEN_TX_CENTER[0] + miles / 69, ALLEN_TX_CENTER[1])
+      L.marker(labelPoint, {
+        icon: L.divIcon({
+          className: 'range-ring-label',
+          html: `${miles} mi`,
+          iconSize: [0, 0],
+        }),
+        interactive: false,
+      }).addTo(group)
+    }
+
+    group.addTo(map)
+    rangeRingsRef.current = group
+  }, [showRangeRings])
+
+  const redrawTrail = useCallback(() => {
+    const map = mapRef.current
+
+    if (!map) {
+      return
+    }
+
+    if (trackLineRef.current) {
+      trackLineRef.current.remove()
+      trackLineRef.current = null
+    }
+
+    if (!showFlightTrack || !selectedAircraftId) {
+      return
+    }
+
+    const history = historyRef.current.get(selectedAircraftId)
+
+    if (!history || history.length < 2) {
+      return
+    }
+
+    trackLineRef.current = L.polyline(
+      history.map((entry) => entry.point),
+      {
+        color: '#9be7c0',
+        weight: 2,
+        opacity: 0.85,
+        dashArray: '5 6',
+      },
+    ).addTo(map)
+  }, [showFlightTrack, selectedAircraftId])
+
+  const redrawPlaybackMarker = useCallback(() => {
+    const map = mapRef.current
+
+    if (playbackMarkerRef.current) {
+      playbackMarkerRef.current.remove()
+      playbackMarkerRef.current = null
+    }
+
+    if (!map || !selectedAircraftId || playbackMinutesAgo <= 0) {
+      return
+    }
+
+    const history = historyRef.current.get(selectedAircraftId)
+
+    if (!history || history.length === 0) {
+      return
+    }
+
+    const targetTime = Date.now() - playbackMinutesAgo * 60000
+    const entry = [...history].reverse().find((item) => item.atUtc <= targetTime) ?? history[0]
+
+    playbackMarkerRef.current = L.circleMarker(entry.point, {
+      radius: 7,
+      color: '#e5c07b',
+      weight: 2,
+      fillColor: '#e5c07b',
+      fillOpacity: 0.6,
+    })
+      .bindTooltip(`${playbackMinutesAgo} min ago (${new Date(entry.atUtc).toLocaleTimeString()})`, { permanent: true, direction: 'top' })
+      .addTo(map)
+  }, [selectedAircraftId, playbackMinutesAgo])
+
+  useEffect(() => {
+    const map = mapRef.current
+
+    if (!map) {
+      return
+    }
+
+    const seenIds = new Set<string>()
+    const zoom = map.getZoom()
+    const validTracks = tracks.filter((track) => track.latitude != null && track.longitude != null)
+    const enableClustering = showClustering && zoom < 9 && validTracks.length > 3
+
+    const renderAircraftMarker = (track: AircraftTrack) => {
+      seenIds.add(track.aircraftIdentifier)
+      const isSelected = track.aircraftIdentifier === selectedAircraftId
+
+      recordTrackHistory(historyRef.current, track.aircraftIdentifier, track.latitude!, track.longitude!, new Date(track.updatedAtUtc).getTime())
+      syncMarker(map, markersRef.current, track.aircraftIdentifier, {
+        latLng: [track.latitude!, track.longitude!],
+        icon: getAircraftIcon(track, isSelected),
+        opacity: track.isStale ? 0.45 : 1,
+        zIndexOffset: isSelected ? 1000 : 0,
+        popup: () => aircraftPopup(track),
+        onClick: () => onSelectAircraft(track.aircraftIdentifier),
+      })
+    }
+
+    if (enableClustering) {
+      type TrackCluster = {
+        tracks: AircraftTrack[]
+        centerLat: number
+        centerLon: number
+        containerPoint: L.Point
+      }
+
+      const clusters: TrackCluster[] = []
+      const CLUSTER_RADIUS_PX = 50
+
+      for (const track of validTracks) {
+        const point = map.latLngToContainerPoint([track.latitude!, track.longitude!])
+        let assigned = false
+
+        for (const cluster of clusters) {
+          if (point.distanceTo(cluster.containerPoint) < CLUSTER_RADIUS_PX) {
+            cluster.tracks.push(track)
+            cluster.centerLat = cluster.tracks.reduce((sum, item) => sum + item.latitude!, 0) / cluster.tracks.length
+            cluster.centerLon = cluster.tracks.reduce((sum, item) => sum + item.longitude!, 0) / cluster.tracks.length
+            cluster.containerPoint = map.latLngToContainerPoint([cluster.centerLat, cluster.centerLon])
+            assigned = true
+            break
+          }
+        }
+
+        if (!assigned) {
+          clusters.push({
+            tracks: [track],
+            centerLat: track.latitude!,
+            centerLon: track.longitude!,
+            containerPoint: point,
+          })
+        }
+      }
+
+      for (const cluster of clusters) {
+        if (cluster.tracks.length === 1) {
+          renderAircraftMarker(cluster.tracks[0])
+        } else {
+          const clusterId = `cluster-${cluster.tracks.map((item) => item.aircraftIdentifier).sort().join('-')}`
+          seenIds.add(clusterId)
+          const containsSelected = Boolean(selectedAircraftId && cluster.tracks.some((item) => item.aircraftIdentifier === selectedAircraftId))
+
+          for (const track of cluster.tracks) {
+            recordTrackHistory(historyRef.current, track.aircraftIdentifier, track.latitude!, track.longitude!, new Date(track.updatedAtUtc).getTime())
+          }
+
+          syncMarker(map, markersRef.current, clusterId, {
+            latLng: [cluster.centerLat, cluster.centerLon],
+            icon: getClusterIcon(cluster.tracks.length, containsSelected),
+            opacity: 1,
+            zIndexOffset: containsSelected ? 1000 : 100,
+            popup: () => clusterPopup(cluster.tracks),
+            onClick: () => map.setView([cluster.centerLat, cluster.centerLon], zoom + 2),
+          })
+        }
+      }
+    } else {
+      for (const track of validTracks) {
+        renderAircraftMarker(track)
+      }
+    }
+
+    for (const sonde of sondes) {
+      if (sonde.latitude == null || sonde.longitude == null) {
+        continue
+      }
+
+      const id = `sonde-${sonde.serial}`
+      seenIds.add(id)
+      const isSelected = id === selectedAircraftId
+
+      recordTrackHistory(historyRef.current, id, sonde.latitude, sonde.longitude, new Date(sonde.updatedAtUtc).getTime())
+      syncMarker(map, markersRef.current, id, {
+        latLng: [sonde.latitude, sonde.longitude],
+        icon: getSondeIcon(sonde, isSelected),
+        opacity: sonde.isStale ? 0.45 : 1,
+        zIndexOffset: isSelected ? 1000 : 0,
+        popup: () => sondePopup(sonde),
+        onClick: () => onSelectAircraft(id),
+      })
+    }
+
+    if (showNavaids) {
+      for (const navaid of navaids) {
+        const id = `navaid-${navaid.identifier}`
+        seenIds.add(id)
+        const isSelected = id === selectedAircraftId
+
+        syncMarker(map, markersRef.current, id, {
+          latLng: [navaid.latitude, navaid.longitude],
+          icon: getNavaidIcon(navaid, isSelected),
+          opacity: 1,
+          zIndexOffset: isSelected ? 500 : 100,
+          popup: () => navaidPopup(navaid),
+          onClick: () => onSelectAircraft(id),
+        })
+      }
+    }
+
+    for (const [markerId, entry] of markersRef.current) {
+      if (!seenIds.has(markerId)) {
+        entry.marker.remove()
+        markersRef.current.delete(markerId)
+      }
+    }
+
+    redrawTrail()
+    redrawPlaybackMarker()
+
+    if (followSelectedAircraft && selectedAircraftId) {
+      const selectedMarker = markersRef.current.get(selectedAircraftId)?.marker
+
+      if (selectedMarker) {
+        map.panTo(selectedMarker.getLatLng())
+      }
+    }
+  }, [tracks, sondes, navaids, selectedAircraftId, onSelectAircraft, redrawTrail, redrawPlaybackMarker, followSelectedAircraft, showNavaids, showClustering])
+
+  useEffect(() => {
+    const map = mapRef.current
+    const marker = selectedAircraftId ? markersRef.current.get(selectedAircraftId)?.marker : undefined
+
+    if (!map || !marker) {
+      return
+    }
+
+    marker.openPopup()
+    map.panTo(marker.getLatLng())
+  }, [selectedAircraftId])
+
+  useEffect(() => {
+    redrawPlaybackMarker()
+  }, [redrawPlaybackMarker])
+
+  useEffect(() => {
+    if (!selectedAircraftId || historyRef.current.has(selectedAircraftId)) {
+      return
+    }
+
+    let cancelled = false
+
+    async function loadHistory() {
+      try {
+        const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/history?limit=300`)
+
+        if (!response.ok || cancelled) {
+          return
+        }
+
+        const samples = (await response.json()) as Array<{ latitude: number; longitude: number; recordedAtUtc: string }>
+
+        if (cancelled || samples.length < 2) {
+          return
+        }
+
+        historyRef.current.set(
+          selectedAircraftId!,
+          samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
+        )
+        redrawTrail()
+        redrawPlaybackMarker()
+      } catch {
+        // Cached history is a convenience seed; the trail will keep accumulating client-side regardless.
+      }
+    }
+
+    void loadHistory()
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedAircraftId, redrawTrail, redrawPlaybackMarker])
+
+  const selectedHistory = selectedAircraftId ? historyRef.current.get(selectedAircraftId) : undefined
+  const canPlayback = Boolean(selectedAircraftId && selectedHistory && selectedHistory.length >= 2)
+
+  return (
+    <div className="aircraft-map-wrapper">
+      <div className="aircraft-map" ref={containerRef} role="img" aria-label="Live aircraft map centered on Allen, Texas" />
+      {canPlayback ? (
+        <div className="playback-control" aria-label="Flight history playback">
+          <label>
+            Playback: {playbackMinutesAgo === 0 ? 'Live' : `${playbackMinutesAgo} min ago`}
+            <input
+              type="range"
+              min={0}
+              max={60}
+              value={playbackMinutesAgo}
+              onChange={(event) => setPlaybackMinutesAgo(Number(event.target.value))}
+            />
+          </label>
+        </div>
+      ) : null}
+    </div>
+  )
+}

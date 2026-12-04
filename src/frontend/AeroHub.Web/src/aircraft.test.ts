@@ -1,19 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import {
-  ALLEN_TX_CENTER,
-  bearingDegreesFromCenter,
-  buildTracksCsv,
-  classifyAircraft,
-  distanceMilesFromCenter,
-  formatBytes,
-  formatCoordinate,
-  formatHz,
-  getAltitudeBandColor,
-  mergeAircraftTracks,
-  sortAircraftTracks,
-  toCsvCell,
-  type AircraftTrack,
-} from './aircraft.ts'
+import { classifyAircraft, getAltitudeBandColor } from './features/aircraft/classify.ts'
+import { buildTracksCsv } from './features/aircraft/export.ts'
+import { mergeAircraftTracks, sortAircraftTracks } from './features/aircraft/tracks.ts'
+import { toCsvCell } from './lib/csv.ts'
+import { formatBytes, formatCoordinate, formatHz } from './lib/format.ts'
+import { ALLEN_TX_CENTER, bearingDegreesFromCenter, distanceMilesFromCenter } from './lib/geo.ts'
+import type { AircraftTrack } from './types.ts'
 
 function track(overrides: Partial<AircraftTrack> & { aircraftIdentifier: string }): AircraftTrack {
   return {

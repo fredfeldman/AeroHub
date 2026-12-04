@@ -1,0 +1,58 @@
+.settings-panel {
+  grid-column: span 12;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.settings-section {
+  background: #111e24;
+  border: 1px solid #23343a;
+  border-radius: 4px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section h3 {
+  margin: 0 0 4px 0;
+  font-size: 14px;
+  color: #4fc3d9;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: #a4b5bc;
+}
+
+.settings-field input[type="text"],
+.settings-field input[type="number"] {
+  border: 1px solid #31414a;
+  background: #0b1216;
+  color: #f4f7f8;
+  padding: 8px 10px;
+  font: inherit;
+  border-radius: 3px;
+}
+
+.settings-field.checkbox-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.settings-actions {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

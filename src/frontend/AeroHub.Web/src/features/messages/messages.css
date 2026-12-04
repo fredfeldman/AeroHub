@@ -1,0 +1,117 @@
+.message-list {
+  display: grid;
+  gap: 10px;
+  max-height: 310px;
+  overflow: auto;
+}
+
+.message-card {
+  width: 100%;
+  display: block;
+  color: inherit;
+  font: inherit;
+}
+
+.message-card:hover,
+.message-card:focus-within,
+.message-card.selected {
+  border-color: #4b6d75;
+  background: #14252b;
+  outline: none;
+}
+
+.message-card-select {
+  width: 100%;
+  display: block;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.message-card div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.message-card p {
+  margin: 8px 0 6px;
+  color: #d8e0e4;
+}
+
+.copy-raw-button {
+  margin-top: 8px;
+  border: 1px solid #31414a;
+  background: #14252b;
+  color: #9be7c0;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.copy-raw-button:hover,
+.copy-raw-button:focus-visible {
+  border-color: #4b6d75;
+  outline: none;
+}
+
+.raw-payload-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 6px;
+}
+
+.raw-payload-heading span {
+  color: #8fa2aa;
+  font-size: 13px;
+}
+
+.detail pre {
+  margin: 14px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid #26333a;
+  background: #0b1216;
+  color: #9be7c0;
+  padding: 12px;
+}
+
+.detail-section {
+  margin-top: 14px;
+  border: 1px solid #26333a;
+  background: #101a20;
+  padding: 12px;
+}
+
+.satcom-detail {
+  margin-top: 10px;
+}
+
+.warnings {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.warnings li {
+  border-left: 3px solid #d6aa48;
+  background: #181912;
+  padding: 9px 10px;
+}
+
+.warnings strong,
+.warnings span {
+  display: block;
+}
+
+.warnings span {
+  color: #b8c6cb;
+}

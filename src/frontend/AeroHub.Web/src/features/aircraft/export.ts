@@ -1,0 +1,68 @@
+import { toCsv } from '../../lib/csv.ts'
+import type { AircraftTrack } from '../../types.ts'
+import { classifyAircraft } from './classify.ts'
+
+export function buildTracksCsv(tracks: AircraftTrack[]): string {
+  const header = ['hex', 'callsign', 'registration', 'type', 'class', 'latitude', 'longitude', 'altitudeFeet', 'groundSpeedKnots', 'trackDegrees', 'updatedAtUtc']
+  const rows = tracks.map((track) => [
+    track.aircraftIdentifier,
+    track.callsign,
+    track.registration,
+    track.aircraftType,
+    classifyAircraft(track),
+    track.latitude,
+    track.longitude,
+    track.altitudeFeet,
+    track.groundSpeedKnots,
+    track.trackDegrees,
+    track.updatedAtUtc,
+  ])
+
+  return toCsv([header, ...rows])
+}
+
+export function exportTracksAsCsv(tracks: AircraftTrack[]) {
+  const csv = buildTracksCsv(tracks)
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `aerohub-aircraft-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+export function exportTracksAsGeoJson(tracks: AircraftTrack[]) {
+  const geojson = {
+    type: 'FeatureCollection',
+    features: tracks
+      .filter((track) => track.latitude != null && track.longitude != null)
+      .map((track) => ({
+        type: 'Feature',
+        geometry: {
+          type: 'Point',
+          coordinates: [track.longitude!, track.latitude!, track.altitudeFeet ? Math.round(track.altitudeFeet * 0.3048) : 0],
+        },
+        properties: {
+          hex: track.aircraftIdentifier,
+          callsign: track.callsign ?? null,
+          registration: track.registration ?? null,
+          aircraftType: track.aircraftType ?? null,
+          aircraftClass: classifyAircraft(track),
+          altitudeFeet: track.altitudeFeet ?? null,
+          groundSpeedKnots: track.groundSpeedKnots ?? null,
+          trackDegrees: track.trackDegrees ?? null,
+          sourceId: track.sourceId,
+          sourceType: track.sourceType,
+          updatedAtUtc: track.updatedAtUtc,
+        },
+      })),
+  }
+  const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/geo+json;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `aerohub-aircraft-${new Date().toISOString().replace(/[:.]/g, '-')}.geojson`
+  link.click()
+  URL.revokeObjectURL(url)
+}

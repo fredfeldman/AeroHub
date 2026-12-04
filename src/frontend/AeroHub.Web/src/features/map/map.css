@@ -1,0 +1,196 @@
+.map-panel {
+  min-height: 0;
+  margin-bottom: 16px;
+}
+
+.map-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin-top: 10px;
+}
+
+.flight-track-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #b8c6cb;
+  font-size: 13px;
+}
+
+.range-ring-label {
+  color: #6f8892;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  text-shadow: 0 0 3px #0b1216, 0 0 3px #0b1216, 0 0 3px #0b1216;
+}
+
+.map-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #26333a;
+}
+
+.map-class-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.map-class-filter-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #b8c6cb;
+  font-size: 12px;
+}
+
+.map-altitude-filter {
+  display: grid;
+  gap: 4px;
+  color: #8fa2aa;
+  font-size: 12px;
+}
+
+.map-altitude-filter input {
+  width: 90px;
+  border: 1px solid #31414a;
+  background: #101a20;
+  color: #f4f7f8;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+.map-panel-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.aircraft-map-wrapper {
+  position: relative;
+}
+
+.aircraft-map {
+  height: 78vh;
+  min-height: 420px;
+  border: 1px solid #26333a;
+  background: #0b1216;
+}
+
+.playback-control {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 500;
+  padding: 8px 12px;
+  border: 1px solid #26333a;
+  background: rgba(16, 26, 32, 0.92);
+  color: #b8c6cb;
+  font-size: 12px;
+}
+
+.playback-control label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.playback-control input[type='range'] {
+  width: 220px;
+}
+
+.aircraft-map .leaflet-popup-content-wrapper,
+.aircraft-map .leaflet-popup-tip {
+  background: #101a20;
+  color: #d8e0e4;
+}
+
+.aircraft-map .leaflet-popup-content {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.aircraft-map .leaflet-popup-content button {
+  margin-top: 6px;
+  border: 1px solid #31414a;
+  background: #14252b;
+  color: #9be7c0;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.aircraft-marker-icon.selected {
+  filter: drop-shadow(0 0 6px #9be7c0) drop-shadow(0 0 2px #0b1216);
+}
+
+.sonde-marker-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.8));
+}
+
+.sonde-marker-icon.selected {
+  filter: drop-shadow(0 0 6px #e5c07b) drop-shadow(0 0 2px #0b1216);
+}
+
+.navaid-marker-icon {
+  background: transparent !important;
+  border: none !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.9));
+}
+
+.navaid-marker-icon.selected {
+  filter: drop-shadow(0 0 6px #4fc3d9) drop-shadow(0 0 2px #0b1216);
+}
+
+.navaid-symbol-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.navaid-label {
+  font-size: 9px;
+  font-weight: 700;
+  color: #e1edf2;
+  background: rgba(11, 18, 22, 0.9);
+  border: 1px solid #23343a;
+  border-radius: 2px;
+  padding: 1px 3px;
+  margin-top: 1px;
+  line-height: 1;
+  letter-spacing: 0.5px;
+}
+
+.altitude-band {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  right: -1px;
+  bottom: -1px;
+  border: 1px solid #0b1216;
+}
+
+@media (max-width: 880px) {
+  .map-panel-body {
+    grid-template-columns: 1fr;
+  }
+}
