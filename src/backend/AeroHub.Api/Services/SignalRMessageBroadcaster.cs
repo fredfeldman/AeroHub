@@ -30,6 +30,10 @@ public sealed class SignalRMessageBroadcaster(
     // every aircraft in view). They are coalesced per aircraft and sent as one batch per tick.
     private readonly CoalescingBuffer<AircraftTrackSnapshot> _aircraftUpdates = new();
 
+    // Latest telemetry per sonde, sent on the tick: a radiosonde upload upserts every line, and
+    // one send per line flooded every console.
+    private readonly CoalescingBuffer<SondeTelemetrySnapshot> _sondeUpdates = new();
+
     // Messages, import diagnostics and Remote ID observations go out on the same tick, only the
     // newest of each: the console keeps 25 messages, 25 diagnostics and 100 observations, so
     // a bulk import sends at most that many per tick instead of one event per line.
@@ -129,6 +133,7 @@ public sealed class SignalRMessageBroadcaster(
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 await FlushAircraftUpdatesAsync().ConfigureAwait(false);
+                await FlushSondeUpdatesAsync().ConfigureAwait(false);
                 await FlushRecentAsync(_messages, "message.received", message => message.Id).ConfigureAwait(false);
                 await FlushRecentAsync(_importDiagnostics, "import.diagnostic", diagnostic => diagnostic.Id).ConfigureAwait(false);
                 await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id).ConfigureAwait(false);
@@ -143,6 +148,14 @@ public sealed class SignalRMessageBroadcaster(
     {
         var batch = _aircraftUpdates.Drain();
         return batch.Count == 0 ? Task.CompletedTask : BroadcastAsync(AircraftBatchEvent, batch, $"{batch.Count} aircraft");
+    }
+
+    private async Task FlushSondeUpdatesAsync()
+    {
+        foreach (var track in _sondeUpdates.Drain())
+        {
+            await BroadcastAsync("sonde.updated", track, track.Serial).ConfigureAwait(false);
+        }
     }
 
     private async Task FlushRecentAsync<T>(RecentBuffer<T> buffer, string eventName, Func<T, string> id)
@@ -193,7 +206,7 @@ public sealed class SignalRMessageBroadcaster(
 
     private void OnSondeTrackUpdated(object? sender, SondeTelemetrySnapshot track)
     {
-        _ = BroadcastAsync("sonde.updated", track, track.Serial);
+        _sondeUpdates.Add(track.Serial, track);
     }
 
     private void OnExternalDecoderDiagnosticReceived(object? sender, ExternalDecoderDiagnostic diagnostic)

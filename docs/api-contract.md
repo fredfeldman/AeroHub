@@ -111,7 +111,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 - `message.received`: one normalized aviation message. Messages, `import.diagnostic` and `remote-id.observation` events are sent on the same 250 ms tick as `aircraft.batch`, only the newest 25, 25 and 100 per tick respectively, so a bulk import can't flood the connection; the full set stays available over HTTP.
 - `aircraft.batch`: an array of aircraft track snapshots. Track updates are coalesced per aircraft and flushed every 250 ms (`SignalR:AircraftBatchIntervalMilliseconds`, 50 to 5000), so each batch carries the latest track for every aircraft that changed since the previous one. Clients merge it into their track list by `aircraftIdentifier`. This replaced the per-update `aircraft.updated` event.
 - `remote-id.observation`: one decoded Remote ID observation.
-- `sonde.updated`: one radiosonde track changed.
+- `sonde.updated`: one radiosonde track changed. Sent on the 250 ms tick with only the latest telemetry per sonde, so a large radiosonde import does not flood clients.
 - `import.updated`, `import.diagnostic`: import state and diagnostics.
 - `dump1090.updated`, `dump1090.diagnostic`: dump1090 connection state and diagnostics. Quarantined aircraft are summarised as one diagnostic per reason, at most once a minute; positions that haven't changed are not reported.
 - `feeder.updated`, `feeder.diagnostic`

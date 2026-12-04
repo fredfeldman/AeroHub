@@ -43,25 +43,37 @@ public static class DumpDecoderJsonAdapter
 
         using (document)
         {
-            var root = document.RootElement;
-
-            if (root.ValueKind != JsonValueKind.Object)
+            try
             {
-                return new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, "Output line is not a JSON object.");
+                return ConvertDocument(document.RootElement);
             }
-
-            if (root.TryGetProperty("hfdl", out var hfdl) && hfdl.ValueKind == JsonValueKind.Object)
+            catch (Exception exception) when (exception is InvalidOperationException or FormatException)
             {
-                return ConvertFrame(hfdl, "dumphfdl", "HFDL", "application/json; decoder=dumphfdl", FindHfdlParties);
+                // A field of an unexpected JSON type that a check above missed: one bad frame,
+                // not a reason to stop the decoder.
+                return new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, $"Output has a field of an unexpected type: {exception.Message}");
             }
-
-            if (root.TryGetProperty("vdl2", out var vdl2) && vdl2.ValueKind == JsonValueKind.Object)
-            {
-                return ConvertFrame(vdl2, "dumpvdl2", "VDL2", "application/json; decoder=dumpvdl2", FindVdl2Parties);
-            }
-
-            return new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, "Output line has neither an 'hfdl' nor a 'vdl2' frame.");
         }
+    }
+
+    private static DumpDecoderLine ConvertDocument(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, "Output line is not a JSON object.");
+        }
+
+        if (root.TryGetProperty("hfdl", out var hfdl) && hfdl.ValueKind == JsonValueKind.Object)
+        {
+            return ConvertFrame(hfdl, "dumphfdl", "HFDL", "application/json; decoder=dumphfdl", FindHfdlParties);
+        }
+
+        if (root.TryGetProperty("vdl2", out var vdl2) && vdl2.ValueKind == JsonValueKind.Object)
+        {
+            return ConvertFrame(vdl2, "dumpvdl2", "VDL2", "application/json; decoder=dumpvdl2", FindVdl2Parties);
+        }
+
+        return new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, "Output line has neither an 'hfdl' nor a 'vdl2' frame.");
     }
 
     private delegate (string? Aircraft, string? Station, string? Direction) PartyFinder(JsonElement frame);
@@ -98,7 +110,7 @@ public static class DumpDecoderJsonAdapter
             Direction: direction,
             IsValid: isValid,
             OriginalTimestampUtc: GetTimestamp(frame),
-            FrequencyMHz: frame.TryGetProperty("freq", out var freq) && freq.TryGetDouble(out var hertz) ? hertz / 1_000_000 : null,
+            FrequencyMHz: frame.TryGetProperty("freq", out var freq) && freq.ValueKind == JsonValueKind.Number && freq.TryGetDouble(out var hertz) ? hertz / 1_000_000 : null,
             AircraftIdentifier: string.IsNullOrEmpty(registration) ? aircraft : registration,
             MessageReference: GetString(acars, "msg_num"));
 
@@ -175,12 +187,12 @@ public static class DumpDecoderJsonAdapter
     private static DateTimeOffset? GetTimestamp(JsonElement frame)
     {
         if (!frame.TryGetProperty("t", out var time) || time.ValueKind != JsonValueKind.Object
-            || !time.TryGetProperty("sec", out var seconds) || !seconds.TryGetInt64(out var unixSeconds))
+            || !time.TryGetProperty("sec", out var seconds) || seconds.ValueKind != JsonValueKind.Number || !seconds.TryGetInt64(out var unixSeconds))
         {
             return null;
         }
 
-        var microseconds = time.TryGetProperty("usec", out var usec) && usec.TryGetInt64(out var value) ? value : 0;
+        var microseconds = time.TryGetProperty("usec", out var usec) && usec.ValueKind == JsonValueKind.Number && usec.TryGetInt64(out var value) ? value : 0;
 
         try
         {

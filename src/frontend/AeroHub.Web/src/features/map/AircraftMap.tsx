@@ -20,6 +20,8 @@ type MarkerSpec = {
   icon: IconSpec
   opacity: number
   zIndexOffset: number
+  /** What the popup shows: the popup is rebuilt only when this changes (an object compares by identity). */
+  popupSource: unknown
   popup(): HTMLElement
   onClick(): void
 }
@@ -30,6 +32,7 @@ type MarkerEntry = {
   iconKey: string
   opacity: number
   zIndexOffset: number
+  popupSource: unknown
   popup(): HTMLElement
   onClick(): void
 }
@@ -69,9 +72,18 @@ function syncMarker(map: L.Map, markers: Map<string, MarkerEntry>, id: string, s
 
   entry.popup = spec.popup
   entry.onClick = spec.onClick
+  const popupChanged = entry.popupSource !== spec.popupSource
+  entry.popupSource = spec.popupSource
 
-  if (entry.marker.isPopupOpen()) {
-    entry.marker.getPopup()?.update()
+  // Only when what it shows changed: an update on every batch moved focus out of the popup
+  // and, through auto-pan, pulled the map back while it was being dragged.
+  const popup = entry.marker.getPopup()
+
+  if (popupChanged && popup && entry.marker.isPopupOpen()) {
+    const autoPan = popup.options.autoPan
+    popup.options.autoPan = false
+    popup.update()
+    popup.options.autoPan = autoPan
   }
 }
 
@@ -302,6 +314,7 @@ export function AircraftMap({
         icon: getAircraftIcon(track, isSelected),
         opacity: track.isStale ? 0.45 : 1,
         zIndexOffset: isSelected ? 1000 : isEmergencyTrack(track) ? 900 : 0,
+        popupSource: track,
         popup: () => aircraftPopup(track),
         onClick: () => onSelectAircraft(track.aircraftIdentifier),
       })
@@ -366,6 +379,7 @@ export function AircraftMap({
             icon: getClusterIcon(cluster.tracks.length, containsSelected),
             opacity: 1,
             zIndexOffset: containsSelected ? 1000 : 100,
+            popupSource: cluster.tracks.map((item) => `${item.aircraftIdentifier}@${item.updatedAtUtc}`).join(','),
             popup: () => clusterPopup(cluster.tracks),
             onClick: () => map.setView([cluster.centerLat, cluster.centerLon], zoom + 2),
           })
@@ -392,6 +406,7 @@ export function AircraftMap({
         icon: getSondeIcon(sonde, isSelected),
         opacity: sonde.isStale ? 0.45 : 1,
         zIndexOffset: isSelected ? 1000 : 0,
+        popupSource: sonde,
         popup: () => sondePopup(sonde),
         onClick: () => onSelectAircraft(id),
       })
@@ -408,6 +423,7 @@ export function AircraftMap({
           icon: getNavaidIcon(navaid, isSelected),
           opacity: 1,
           zIndexOffset: isSelected ? 500 : 100,
+          popupSource: navaid,
           popup: () => navaidPopup(navaid),
           onClick: () => onSelectAircraft(id),
         })
@@ -457,57 +473,60 @@ export function AircraftMap({
     redrawPlaybackMarker()
   }, [redrawPlaybackMarker])
 
+  // Read by the history fetch when it finishes: by then the selection, track toggle or playback
+  // slider may have changed, and the fetch must not be cancelled (and lost) because of that.
+  const latestRef = useRef({ selectedAircraftId, redrawTrail, redrawPlaybackMarker })
   useEffect(() => {
-    if (!selectedAircraftId || selectedAircraftId.startsWith('sonde-') || selectedAircraftId.startsWith('navaid-') || historyRequestedRef.current.has(selectedAircraftId)) {
+    latestRef.current = { selectedAircraftId, redrawTrail, redrawPlaybackMarker }
+  })
+
+  useEffect(() => {
+    const id = selectedAircraftId
+
+    if (!id || id.startsWith('sonde-') || id.startsWith('navaid-') || historyRequestedRef.current.has(id)) {
       return
     }
 
-    historyRequestedRef.current.add(selectedAircraftId)
-    let cancelled = false
+    historyRequestedRef.current.add(id)
 
-    async function loadHistory() {
+    async function loadHistory(aircraftId: string) {
       try {
-        const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/history?limit=300`)
+        const response = await fetch(`/api/aircraft/${encodeURIComponent(aircraftId)}/history?limit=300`)
 
-        if (!response.ok || cancelled) {
-          historyRequestedRef.current.delete(selectedAircraftId!)
+        if (!response.ok) {
+          historyRequestedRef.current.delete(aircraftId)
           return
         }
 
         const samples = (await response.json()) as Array<{ latitude: number; longitude: number; recordedAtUtc: string }>
 
-        if (cancelled) {
-          historyRequestedRef.current.delete(selectedAircraftId!)
-          return
-        }
-
         if (samples.length === 0) {
           return
         }
 
-        // Saved positions first, then the points gathered since the page loaded.
+        // Saved positions first, then the points gathered since the page loaded. Merged even if
+        // another aircraft is selected now: the history is kept per aircraft.
         historyRef.current.set(
-          selectedAircraftId!,
+          aircraftId,
           mergeHistoryEntries(
-            historyRef.current.get(selectedAircraftId!) ?? [],
+            historyRef.current.get(aircraftId) ?? [],
             samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
             MAX_TRACK_HISTORY_POINTS,
           ),
         )
-        redrawTrail()
-        redrawPlaybackMarker()
+
+        if (latestRef.current.selectedAircraftId === aircraftId) {
+          latestRef.current.redrawTrail()
+          latestRef.current.redrawPlaybackMarker()
+        }
       } catch {
         // Cached history is a convenience seed; the trail will keep accumulating client-side regardless.
-        historyRequestedRef.current.delete(selectedAircraftId!)
+        historyRequestedRef.current.delete(aircraftId)
       }
     }
 
-    void loadHistory()
-
-    return () => {
-      cancelled = true
-    }
-  }, [selectedAircraftId, redrawTrail, redrawPlaybackMarker])
+    void loadHistory(id)
+  }, [selectedAircraftId])
 
   const selectedHistory = selectedAircraftId ? historyRef.current.get(selectedAircraftId) : undefined
   const canPlayback = Boolean(selectedAircraftId && selectedHistory && selectedHistory.length >= 2)

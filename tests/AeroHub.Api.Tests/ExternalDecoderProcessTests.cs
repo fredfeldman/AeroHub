@@ -132,35 +132,22 @@ public sealed class ExternalDecoderProcessTests : IDisposable
     }
 
     [Fact]
-    public async Task A_decoder_whose_output_handling_fails_is_killed_before_the_restart()
+    public async Task A_message_that_cannot_be_stored_or_published_does_not_stop_the_decoder()
     {
         File.WriteAllLines(Path.Combine(_directory, "frames.ndjson"), [DumpDecoderJsonAdapterTests.HfdlAcarsFrame]);
         var executable = WriteFakeDecoder("dumphfdl", keepRunning: true);
         using var manager = CreateManager(new ThrowingMessageBus());
-        var pids = new List<int>();
-        manager.ProcessStateChanged += (_, snapshot) =>
-        {
-            lock (pids)
-            {
-                if (snapshot.ProcessId is { } pid && !pids.Contains(pid))
-                {
-                    pids.Add(pid);
-                }
-            }
-        };
 
         await manager.StartAsync("dumphfdl", new ExternalDecoderStartRequest(executable, string.Empty));
-        await WaitUntil(() => { lock (pids) { return pids.Count >= 2; } });
+        await WaitUntil(() => manager.GetDiagnostics(50).Any(diagnostic => diagnostic.Code == "EXTERNAL_DECODER_MESSAGE_FAILED"));
 
-        int first;
-
-        lock (pids)
-        {
-            first = pids[0];
-        }
-
-        Assert.Contains(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_CRASH" && diagnostic.Message.Contains("subscriber failed"));
-        await WaitUntil(() => HasExited(first));
+        // Reported, but not treated as a crash: the same process is still running.
+        var failure = Assert.Single(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_MESSAGE_FAILED");
+        Assert.Contains("subscriber failed", failure.Message);
+        Assert.DoesNotContain(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_CRASH");
+        var process = Assert.Single(manager.GetProcesses(), item => item.Id == "dumphfdl");
+        Assert.Equal(SourceState.Online, process.State);
+        Assert.Equal(0, process.RestartCount);
         await manager.StopAsync("dumphfdl");
     }
 

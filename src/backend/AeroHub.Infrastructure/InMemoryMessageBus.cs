@@ -19,8 +19,11 @@ public sealed class InMemoryMessageBus(IRecordStore? recordStore = null) : IMess
         lock (_gate)
         {
             EnsureHydrated();
-            _messages.Add(message);
+
+            // Saved first: if that fails, the message isn't left in the recent list without
+            // having been broadcast or stored.
             recordStore?.SaveMessage(message);
+            _messages.Add(message);
 
             if (_messages.Count > MaximumStoredMessages)
             {

@@ -13,6 +13,7 @@ namespace AeroHub.Infrastructure;
 public sealed class SqliteRecordStore : IRecordStore, IDisposable
 {
     private const int MaximumPositionSamplesPerAircraft = 500;
+    private const int RetentionChunkRows = 5_000;
     private readonly object _gate = new();
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly string _databasePath;
@@ -164,6 +165,12 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 payload TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_sonde_positions_serial ON sonde_positions(serial, recorded_at_utc);
+
+            -- Retention deletes by age; without these it reads every row of each table.
+            CREATE INDEX IF NOT EXISTS idx_tracks_updated_at ON aircraft_tracks(updated_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_positions_recorded_at ON aircraft_positions(recorded_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_sonde_tracks_updated_at ON sonde_tracks(updated_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_sonde_positions_recorded_at ON sonde_positions(recorded_at_utc);
 
             CREATE TABLE IF NOT EXISTS aircraft_alerts (
                 position INTEGER PRIMARY KEY,
@@ -589,23 +596,24 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// Deletes in chunks, taking the store's lock for one chunk at a time: a large first run
+    /// would otherwise hold it for minutes, and every save (and with it ingestion) would wait.
+    /// </summary>
     public StorageRetentionResult ApplyRetention(StorageRetentionPolicy policy, DateTimeOffset utcNow)
     {
-        lock (_gate)
-        {
-            var messageCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.MessageRetentionDays));
-            var trackCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.TrackRetentionDays));
-            var diagnosticCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.DiagnosticRetentionDays));
+        var messageCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.MessageRetentionDays));
+        var trackCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.TrackRetentionDays));
+        var diagnosticCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.DiagnosticRetentionDays));
 
-            var messagesRemoved = DeleteWhereBefore("messages", "received_at_utc", messageCutoff);
-            var tracksRemoved = DeleteWhereBefore("aircraft_tracks", "updated_at_utc", trackCutoff);
-            var diagnosticsRemoved = DeleteWhereBefore("import_diagnostics", "occurred_at_utc", diagnosticCutoff);
-            DeleteWhereBefore("aircraft_positions", "recorded_at_utc", trackCutoff);
-            DeleteWhereBefore("sonde_tracks", "updated_at_utc", trackCutoff);
-            DeleteWhereBefore("sonde_positions", "recorded_at_utc", trackCutoff);
+        var messagesRemoved = DeleteWhereBefore("messages", "received_at_utc", messageCutoff);
+        var tracksRemoved = DeleteWhereBefore("aircraft_tracks", "updated_at_utc", trackCutoff);
+        var diagnosticsRemoved = DeleteWhereBefore("import_diagnostics", "occurred_at_utc", diagnosticCutoff);
+        DeleteWhereBefore("aircraft_positions", "recorded_at_utc", trackCutoff);
+        DeleteWhereBefore("sonde_tracks", "updated_at_utc", trackCutoff);
+        DeleteWhereBefore("sonde_positions", "recorded_at_utc", trackCutoff);
 
-            return new StorageRetentionResult(messagesRemoved, tracksRemoved, diagnosticsRemoved, utcNow);
-        }
+        return new StorageRetentionResult(messagesRemoved, tracksRemoved, diagnosticsRemoved, utcNow);
     }
 
     /// <summary>
@@ -705,10 +713,31 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
 
     private int DeleteWhereBefore(string tableName, string columnName, string cutoffIso)
     {
-        using var command = _connection.CreateCommand();
-        command.CommandText = $"DELETE FROM {tableName} WHERE {columnName} < @cutoff;";
-        command.Parameters.AddWithValue("@cutoff", cutoffIso);
-        return command.ExecuteNonQuery();
+        var total = 0;
+
+        while (true)
+        {
+            int removed;
+
+            lock (_gate)
+            {
+                using var command = _connection.CreateCommand();
+                command.CommandText = $"""
+                    DELETE FROM {tableName} WHERE rowid IN (
+                        SELECT rowid FROM {tableName} WHERE {columnName} < @cutoff LIMIT {RetentionChunkRows}
+                    );
+                    """;
+                command.Parameters.AddWithValue("@cutoff", cutoffIso);
+                removed = command.ExecuteNonQuery();
+            }
+
+            total += removed;
+
+            if (removed < RetentionChunkRows)
+            {
+                return total;
+            }
+        }
     }
 
     private List<T> ReadPayloads<T>(SqliteCommand command)

@@ -34,12 +34,22 @@ export function AlertBanner({ onShowAircraft }: { onShowAircraft: (aircraftIdent
   const active = alerts.filter((alert) => alert.isActive)
   const cleared = alerts.filter((alert) => !alert.isActive)
 
+  // Screen readers announce changes to a live region that is already on the page, not one
+  // inserted already filled; so this one is always rendered, and says only the newest alert.
+  const newest = active[0]
+  const announcement = (
+    <p className="visually-hidden" role="alert" aria-atomic="true">
+      {newest ? `Emergency: ${describeAlertAircraft(newest)}, ${newest.description}${newest.squawk && !newest.description.includes(newest.squawk) ? `, squawk ${newest.squawk}` : ''}.` : ''}
+    </p>
+  )
+
   if (active.length === 0 && cleared.length === 0) {
-    return null
+    return announcement
   }
 
   return (
-    <section className="alert-banner" aria-label="Aircraft emergency alerts" aria-live="assertive">
+    <section className="alert-banner" aria-label="Aircraft emergency alerts">
+      {announcement}
       {active.length === 0 ? <p className="alert-none">No active emergencies.</p> : null}
       <ul>
         {active.map((alert) => (

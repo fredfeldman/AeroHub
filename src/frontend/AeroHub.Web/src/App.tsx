@@ -67,6 +67,24 @@ function App() {
   }, [live])
 
   useEffect(() => (startupSettled ? connectHub(live, { onStateChange: setHubState }) : undefined), [live, startupSettled])
+
+  // The backend was down when the page loaded, and the hub has just reached it: load what the
+  // hub has no snapshot for (navaids, sources, storage, operator diagnostics) and the health.
+  const isOffline = health.status === 'offline'
+  useEffect(() => {
+    if (!isOffline || hubState !== HubConnectionState.Connected) {
+      return undefined
+    }
+
+    const controller = new AbortController()
+    loadStartupState(live, controller.signal)
+      .then((data) => setHealth({ status: 'online', data }))
+      .catch(() => {
+        // Still offline; the next reconnect tries again.
+      })
+
+    return () => controller.abort()
+  }, [live, isOffline, hubState])
   useEffect(() => startTrackExpiry(live), [live])
 
   return (

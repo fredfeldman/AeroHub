@@ -239,6 +239,58 @@ public class Dump1090NetworkImportManagerTests
         }
     }
 
+    [Fact]
+    public async Task An_unchanged_file_is_one_track_point_however_late_each_poll_lands()
+    {
+        var start = DateTimeOffset.UtcNow;
+
+        // Each poll is read a little later than the last, as on a real network; the file's
+        // "now" (when dump1090 wrote it) and the position's age stay the same.
+        var payload = $$"""
+        { "now": {{start.ToUnixTimeMilliseconds() / 1000.0}}, "aircraft": [ { "hex": "a1b2c3", "lat": 44.8, "lon": -93.2, "seen_pos": 0.5 } ] }
+        """;
+        var clock = new SteppingClock(start);
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        var updates = 0;
+        trackStore.TrackUpdated += (_, _) => Interlocked.Increment(ref updates);
+        var handler = new CountingHandler(payload);
+        var manager = new Dump1090NetworkImportManager(new StubHttpClientFactory(handler), clock, trackStore, new NullAircraftRegistryLookup());
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("127.0.0.1", 8080, "/data/aircraft.json", 1));
+
+        for (var i = 0; i < 100 && handler.Requests < 3; i++)
+        {
+            await Task.Delay(50);
+        }
+
+        await manager.DisconnectAsync();
+        Assert.True(handler.Requests >= 3);
+        Assert.Equal(1, updates);
+    }
+
+    private sealed class CountingHandler(string jsonPayload) : HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(jsonPayload, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private sealed class SteppingClock(DateTimeOffset start) : IClock
+    {
+        private long _reads;
+
+        public DateTimeOffset UtcNow => start + TimeSpan.FromMilliseconds(300 * Interlocked.Increment(ref _reads));
+    }
+
     private sealed class ThrowingTrackStore : IAircraftTrackStore
     {
         public event EventHandler<AircraftTrackSnapshot>? TrackUpdated { add { } remove { } }

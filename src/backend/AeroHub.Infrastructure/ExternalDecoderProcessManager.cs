@@ -540,7 +540,27 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 break;
             case DumpDecoderLineKind.Message:
                 var context = new ImportRecordContext(output.Source, $"{processId}:stdout", (int)Math.Min(output.LinesRead, int.MaxValue));
-                var outcome = await output.Mapper.MapAsync(converted.Record, context, token);
+                ImportOutcome outcome;
+
+                try
+                {
+                    outcome = await output.Mapper.MapAsync(converted.Record, context, token);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // Saving or publishing one message failed (a full disk, a locked database,
+                    // a throwing subscriber). That frame is lost, but the radio keeps decoding:
+                    // treating it as a crash would kill the decoder and, after a few, turn off
+                    // its auto-start. Reported as the 1st, 10th, 100th... failure.
+                    output.FailedMessages++;
+
+                    if (IsPowerOfTen(output.FailedMessages))
+                    {
+                        AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_MESSAGE_FAILED", $"Could not store or publish a {processId} message: {exception.Message} ({output.FailedMessages} failure(s) so far.)");
+                    }
+
+                    break;
+                }
 
                 if (outcome.Accepted)
                 {
@@ -794,6 +814,8 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         public long MalformedLines { get; set; }
 
         public long DuplicateFrames { get; set; }
+
+        public long FailedMessages { get; set; }
 
         public DateTimeOffset? LastOutputAtUtc { get; set; }
     }

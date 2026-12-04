@@ -118,7 +118,21 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
             {
                 _active.TryGetValue(report.AircraftIdentifier, out var current);
 
-                if (condition is null)
+                // A report heard before the alert's latest one (a lagging second receiver, or two
+                // receivers' events crossing) is out of date: it can't end or replace the alert.
+                var isOutOfDate = current is not null && report.HeardAtUtc < current.LastSeenAtUtc;
+
+                // A source that sends only the squawk can't tell "medical" from "emergency": its
+                // 7700 confirms an alert raised from the status field, rather than replacing it
+                // (which would clear and re-raise it on every poll with a mixed set of sources).
+                var confirmsStatusAlert = current is not null && condition is not null && report.Emergency is null
+                    && current.Emergency is not null && AircraftAlertRules.Classify(current.Squawk, null)?.Kind == condition.Kind;
+
+                if (isOutOfDate)
+                {
+                    // Ignored; the newer report already set the alert's state.
+                }
+                else if (condition is null)
                 {
                     // Only a source that reports squawk/emergency can say the emergency is over.
                     if (current is not null && AircraftAlertRules.ReportsStatus(report.Squawk, report.Emergency))
@@ -126,7 +140,7 @@ public sealed class AircraftAlertMonitor : IAircraftAlertMonitor, IDisposable
                         cleared = ClearLocked(current, ClearedReportedNormal);
                     }
                 }
-                else if (current is not null && current.Kind == condition.Kind)
+                else if (current is not null && (current.Kind == condition.Kind || confirmsStatusAlert))
                 {
                     _active[report.AircraftIdentifier] = current with
                     {

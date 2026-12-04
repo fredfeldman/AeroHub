@@ -10,6 +10,7 @@ namespace AeroHub.Infrastructure;
 
 public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager, IDisposable
 {
+    private static readonly TimeSpan MaximumReceiverClockSkew = TimeSpan.FromSeconds(30);
     private const string ImportId = "dump1090-network";
     private const int MaximumDiagnostics = 200;
     private const string AdapterName = "Dump1090NetworkImportManager";
@@ -321,6 +322,15 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
         var receivedAtUtc = _clock.UtcNow;
 
+        // Ages are counted back from dump1090's own "now", the moment it wrote the file. Counted
+        // from when AeroHub fetched it instead, an unchanged position gets a slightly different
+        // time on every poll and is saved again as a new track point. dump1090's clock is only
+        // trusted when it roughly agrees with ours.
+        var observedAtUtc = ReportedAge.FromUnixSeconds(response.Now) is { } fileWrittenAtUtc
+            && (fileWrittenAtUtc - receivedAtUtc).Duration() <= MaximumReceiverClockSkew
+                ? fileWrittenAtUtc
+                : receivedAtUtc;
+
         foreach (var entry in response.Aircraft)
         {
             var rawReference = $"{uri}#{entry.Hex ?? "unknown"}";
@@ -344,7 +354,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             // Only then: a new track point already carries the squawk to every subscriber.
             void ReportStatusWithoutNewPosition()
             {
-                var heardAtUtc = receivedAtUtc - ReportedAge.FromSeconds(entry.Seen ?? entry.SeenPos);
+                var heardAtUtc = observedAtUtc - ReportedAge.FromSeconds(entry.Seen ?? entry.SeenPos);
                 _aircraftTrackStore.UpdateStatus(hex, squawk, emergency, heardAtUtc);
                 _alertMonitor?.Observe(new AircraftStatusReport(
                     hex,
@@ -372,7 +382,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 continue;
             }
 
-            var updatedAtUtc = receivedAtUtc - ReportedAge.FromSeconds(entry.SeenPos);
+            var updatedAtUtc = observedAtUtc - ReportedAge.FromSeconds(entry.SeenPos);
             var track = new AircraftTrackSnapshot(
                 hex,
                 updatedAtUtc,
