@@ -135,6 +135,49 @@ public sealed class AircraftAlertMonitorTests : IDisposable
         Assert.Equal(AircraftAlertMonitor.ClearedNotHeard, Assert.Single(_cleared).ClearedReason);
     }
 
+    [Fact]
+    public void Recorded_data_older_than_the_stale_timeout_raises_nothing()
+    {
+        // An imported capture from yesterday is history, not a live emergency.
+        _monitor.Observe(new AircraftStatusReport("A1B2C3", _clock.UtcNow.AddHours(-20), "7700", null));
+
+        Assert.Empty(_raised);
+        Assert.Empty(_monitor.GetAlerts());
+    }
+
+    [Fact]
+    public void Alert_ids_do_not_repeat_after_a_restart()
+    {
+        Report("A1B2C3", squawk: "7700", seconds: 1);
+        _clock.UtcNow += TimeSpan.FromMinutes(1);
+        using var restarted = new AircraftAlertMonitor(_clock, new InMemoryAircraftTrackStore(_clock));
+        restarted.Observe(new AircraftStatusReport("D4E5F6", _clock.UtcNow, "7500", null));
+
+        Assert.NotEqual(_monitor.GetAlerts()[0].Id, restarted.GetAlerts()[0].Id);
+    }
+
+    [Fact]
+    public void Tracks_already_in_the_store_at_startup_are_checked()
+    {
+        var tracks = new InMemoryAircraftTrackStore(_clock);
+        tracks.Upsert(FeederTestTracks.Create("C0FFEE", _clock.UtcNow, "HIJ001") with { Squawk = "7500" });
+
+        using var monitor = new AircraftAlertMonitor(_clock, tracks);
+
+        Assert.Equal("unlawful-interference", Assert.Single(monitor.GetAlerts()).Kind);
+    }
+
+    [Fact]
+    public void A_track_update_without_a_squawk_keeps_the_last_one()
+    {
+        Report("A1B2C3", squawk: "7700", seconds: 1);
+        Report("A1B2C3", squawk: null, seconds: 2);
+
+        var track = Assert.Single(_tracks.GetCurrentTracks());
+        Assert.Equal("7700", track.Squawk);
+        Assert.True(Assert.Single(_monitor.GetAlerts()).IsActive);
+    }
+
     private void Report(string hex, string? squawk, int seconds, string? callsign = null, double latitude = 33.1041)
     {
         var updatedAt = _clock.UtcNow.AddSeconds(seconds);

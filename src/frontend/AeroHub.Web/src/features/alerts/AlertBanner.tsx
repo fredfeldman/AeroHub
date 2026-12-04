@@ -47,9 +47,13 @@ export function AlertBanner({ onShowAircraft }: { onShowAircraft: (aircraftIdent
             <strong>{describeAlertAircraft(alert)}</strong>
             <span className="alert-description">{alert.description}</span>
             <AlertDetails alert={alert} />
-            <button className="action compact-action" type="button" onClick={() => onShowAircraft(alert.aircraftIdentifier)}>
-              Show
-            </button>
+            {alert.latitude !== undefined && alert.longitude !== undefined ? (
+              <button className="action compact-action" type="button" onClick={() => onShowAircraft(alert.aircraftIdentifier)}>
+                Show
+              </button>
+            ) : (
+              <span className="alert-no-position">no position</span>
+            )}
           </li>
         ))}
       </ul>

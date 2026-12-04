@@ -23,8 +23,23 @@ public sealed record AircraftAlert(
     DateTimeOffset RaisedAtUtc,
     DateTimeOffset LastSeenAtUtc,
     DateTimeOffset? ClearedAtUtc = null,
-    // Why it ended: "reported-normal" or "not-heard".
+    // Why it ended: "reported-normal", "not-heard" or "superseded".
     string? ClearedReason = null)
 {
     public bool IsActive => ClearedAtUtc is null;
 }
+
+/// <summary>
+/// What one source heard from an aircraft about its status. A receiver can report the squawk
+/// of an aircraft it has no usable position for, so this is separate from a track update.
+/// </summary>
+public sealed record AircraftStatusReport(
+    string AircraftIdentifier,
+    DateTimeOffset HeardAtUtc,
+    string? Squawk,
+    string? Emergency,
+    string? Callsign = null,
+    string? Registration = null,
+    double? Latitude = null,
+    double? Longitude = null,
+    double? AltitudeFeet = null);

@@ -152,4 +152,10 @@ public interface IAircraftAlertMonitor
 
     /// <summary>Active alerts first (newest first), then recently cleared ones.</summary>
     IReadOnlyList<AircraftAlert> GetAlerts();
+
+    /// <summary>
+    /// A status report that doesn't come through the track store, such as a dump1090 entry
+    /// with no usable position. Track updates are observed automatically.
+    /// </summary>
+    void Observe(AircraftStatusReport report);
 }

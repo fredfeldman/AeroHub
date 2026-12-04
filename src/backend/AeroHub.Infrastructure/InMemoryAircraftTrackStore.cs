@@ -50,6 +50,13 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
                 }
 
                 track = MergeRemoteIdMetadata(existing, track);
+
+                // Sources such as ACARS don't report the squawk; keep the last one a receiver
+                // reported rather than wiping an emergency off the map and the SBS feed.
+                if (track.Squawk is null && track.Emergency is null)
+                {
+                    track = track with { Squawk = existing.Squawk, Emergency = existing.Emergency };
+                }
             }
 
             normalized = ApplyStaleState(track);

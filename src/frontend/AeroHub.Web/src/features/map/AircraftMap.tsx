@@ -82,6 +82,7 @@ export function AircraftMap({
   showNavaids,
   showClustering = true,
   followSelectedAircraft,
+  focusRequest = 0,
 }: {
   tracks: AircraftTrack[]
   sondes?: SondeTrack[]
@@ -93,6 +94,8 @@ export function AircraftMap({
   showNavaids: boolean
   showClustering?: boolean
   followSelectedAircraft: boolean
+  /** Bumped to pan to the selected aircraft again, even when the selection hasn't changed. */
+  focusRequest?: number
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -430,7 +433,7 @@ export function AircraftMap({
 
     marker.openPopup()
     map.panTo(marker.getLatLng())
-  }, [selectedAircraftId])
+  }, [selectedAircraftId, focusRequest])
 
   useEffect(() => {
     redrawPlaybackMarker()

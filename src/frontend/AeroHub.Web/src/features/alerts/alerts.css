@@ -59,6 +59,12 @@
   padding: 4px 14px;
 }
 
+.alert-no-position {
+  margin-left: auto;
+  color: #9fb3bb;
+  font-size: 12px;
+}
+
 .alert-none {
   margin: 0;
   color: #9fb3bb;

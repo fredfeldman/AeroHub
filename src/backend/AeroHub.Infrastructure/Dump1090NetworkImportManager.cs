@@ -20,6 +20,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     private readonly IClock _clock;
     private readonly IAircraftTrackStore _aircraftTrackStore;
     private readonly IAircraftRegistryLookup _aircraftRegistryLookup;
+    private readonly IAircraftAlertMonitor? _alertMonitor;
     private readonly ISettingsStore? _settingsStore;
 
     private readonly object _gate = new();
@@ -45,13 +46,15 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
         IClock clock,
         IAircraftTrackStore aircraftTrackStore,
         IAircraftRegistryLookup aircraftRegistryLookup,
-        ISettingsStore? settingsStore = null)
+        ISettingsStore? settingsStore = null,
+        IAircraftAlertMonitor? alertMonitor = null)
     {
         _httpClientFactory = httpClientFactory;
         _clock = clock;
         _aircraftTrackStore = aircraftTrackStore;
         _aircraftRegistryLookup = aircraftRegistryLookup;
         _settingsStore = settingsStore;
+        _alertMonitor = alertMonitor;
 
         var dump1090Settings = _settingsStore?.GetSettings().Dump1090;
 
@@ -329,6 +332,21 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             }
 
             hex = hex.ToUpperInvariant();
+            _aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
+            var hasPosition = ImportRules.IsValidCoordinate(entry.Lat, entry.Lon);
+
+            // A squawk matters even when the position is missing, stale or unchanged, so the
+            // alert monitor hears every aircraft, not only those that make a new track point.
+            _alertMonitor?.Observe(new AircraftStatusReport(
+                hex,
+                receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.Seen ?? entry.SeenPos ?? 0)),
+                AircraftAlertRules.NormalizeSquawk(entry.Squawk),
+                AircraftAlertRules.NormalizeEmergency(entry.Emergency),
+                string.IsNullOrWhiteSpace(entry.Flight) ? null : entry.Flight.Trim(),
+                string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
+                hasPosition && entry.SeenPos is not > 900 ? entry.Lat : null,
+                hasPosition && entry.SeenPos is not > 900 ? entry.Lon : null,
+                ParseAltBaro(entry.AltBaroRaw)));
 
             if (entry.SeenPos is > 900)
             {
@@ -336,13 +354,11 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 continue;
             }
 
-            if (!ImportRules.IsValidCoordinate(entry.Lat, entry.Lon))
+            if (!hasPosition)
             {
                 Quarantine("IMPORT_ADSB_INVALID_POSITION", "invalid coordinates", hex, rawReference);
                 continue;
             }
-
-            _aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
 
             var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.SeenPos ?? 0));
             var track = new AircraftTrackSnapshot(

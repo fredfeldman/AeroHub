@@ -36,7 +36,9 @@ public sealed record Dump1090AircraftJsonEntry(
     [property: JsonPropertyName("t")] string? AircraftType,
     [property: JsonPropertyName("r")] string? Registration,
     string? Squawk = null,
-    string? Emergency = null);
+    string? Emergency = null,
+    // Seconds since any message from the aircraft (seen_pos is only for positions).
+    double? Seen = null);
 
 public sealed record Dump1090AircraftJsonResponse(
     double? Now,

@@ -172,7 +172,12 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 
         if (session is not null)
         {
-            await session.CloseAsync();
+            if (await session.CloseAsync() is { } readerFailure)
+            {
+                AddDiagnostic(source.Id, "Warning", "HARDWARE_SOURCE_READER_FAILED",
+                    $"The rtl_tcp stream reader for {source.Name} had failed: {readerFailure.Message}");
+            }
+
             source = GetSource(sourceId);
         }
 
@@ -656,7 +661,8 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             _client = null;
         }
 
-        public async Task CloseAsync()
+        /// <summary>Stops the session; returns the reader's failure, if it had one, for the caller to report.</summary>
+        public async Task<Exception?> CloseAsync()
         {
             Cancellation.Cancel();
             Detach();
@@ -670,10 +676,13 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
                 // The reader notices the cancellation on its next read; nothing else to wait for.
                 // The token source is left undisposed because that reader may still check it.
             }
-            catch (Exception)
+            catch (Exception exception)
             {
                 // The reader's failure is not the stop's: the source is going offline either way.
+                return exception;
             }
+
+            return null;
         }
     }
 

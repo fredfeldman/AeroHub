@@ -17,11 +17,12 @@ function alert(overrides: Partial<AircraftAlert>): AircraftAlert {
 }
 
 describe('isEmergencyTrack', () => {
-  it('flags emergency squawks and any emergency status but none', () => {
+  it('flags emergency squawks and the emergency statuses the backend alerts on', () => {
     expect(isEmergencyTrack({ squawk: '7700' })).toBe(true)
     expect(isEmergencyTrack({ squawk: '7500' })).toBe(true)
     expect(isEmergencyTrack({ squawk: '1200', emergency: 'minfuel' })).toBe(true)
     expect(isEmergencyTrack({ squawk: '1200', emergency: 'none' })).toBe(false)
+    expect(isEmergencyTrack({ squawk: '1200', emergency: 'unknown' })).toBe(false)
     expect(isEmergencyTrack({})).toBe(false)
   })
 })
@@ -39,6 +40,14 @@ describe('alert list', () => {
       ['alert-1', true],
       ['alert-2', false],
     ])
+  })
+
+  it('ignores a raise that arrives after the clear of the same alert', () => {
+    const cleared = alert({ isActive: false, clearedAtUtc: '2026-12-04T12:10:00Z', clearedReason: 'reported-normal' })
+
+    const alerts = applyAlert([cleared], alert({}))
+
+    expect(alerts).toEqual([cleared])
   })
 
   it('names the aircraft by callsign and registration when known', () => {

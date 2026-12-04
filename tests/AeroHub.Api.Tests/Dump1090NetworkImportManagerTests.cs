@@ -53,6 +53,46 @@ public class Dump1090NetworkImportManagerTests
         Assert.Equal(SourceState.Offline, manager.GetStatus().State);
     }
 
+    [Fact]
+    public async Task Emergency_squawks_alert_even_without_a_usable_position()
+    {
+        // No position at all, and a position too old to use: neither makes a track, but both squawk.
+        const string payload = """
+        {
+          "now": 0,
+          "aircraft": [
+            { "hex": "a1b2c3", "flight": "NOPOS1", "alt_baro": 9000, "seen": 0.4, "squawk": "7700" },
+            { "hex": "d4e5f6", "flight": "OLDPOS", "lat": 44.1, "lon": -93.1, "seen_pos": 1200, "seen": 0.8, "squawk": "7500" }
+          ]
+        }
+        """;
+
+        var clock = new TestClock();
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        using var monitor = new AeroHub.Infrastructure.Alerts.AircraftAlertMonitor(clock, trackStore);
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler(payload)), clock, trackStore, new NullAircraftRegistryLookup(), alertMonitor: monitor);
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.50.146", 8080, "/data/aircraft.json", 3600));
+
+        for (var i = 0; i < 50 && manager.GetStatus().LastPolledAtUtc is null; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await manager.DisconnectAsync();
+
+        Assert.Empty(trackStore.GetCurrentTracks());
+        var alerts = monitor.GetAlerts();
+        var noPosition = Assert.Single(alerts, alert => alert.AircraftIdentifier == "A1B2C3");
+        Assert.Equal("emergency", noPosition.Kind);
+        Assert.Equal("NOPOS1", noPosition.Callsign);
+        Assert.Null(noPosition.Latitude);
+        var stalePosition = Assert.Single(alerts, alert => alert.AircraftIdentifier == "D4E5F6");
+        Assert.Equal("unlawful-interference", stalePosition.Kind);
+        Assert.Null(stalePosition.Latitude);
+    }
+
     [Theory]
     [InlineData("192.168.50.146", 8080, "/data/aircraft.json", "http://192.168.50.146:8080/data/aircraft.json")]
     [InlineData("piaware.local", 80, null, "http://piaware.local/data/aircraft.json")]
