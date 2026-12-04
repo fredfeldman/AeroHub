@@ -21,7 +21,6 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
     private const int IqBufferBytes = 16 * 1024;
     private const int MaximumReconnectAttempts = 5;
     private const double ClippingThreshold = 0.01;
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MetricsInterval = TimeSpan.FromSeconds(1);
     private readonly Dictionary<string, RtlTcpSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
@@ -69,6 +68,9 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
 
     /// <summary>Delay before the first reconnect attempt; it doubles for each further one.</summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long a connect (TCP connect, greeting and tuning) may take before it fails.</summary>
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public event EventHandler<HardwareSourceDiagnostic>? DiagnosticReceived;
 
@@ -380,7 +382,7 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
     }
 
     /// <summary>Connects, reads the greeting and sends the tuning commands.</summary>
-    private static async Task<RtlTcpDongleInfo> ConnectRtlTcpAsync(RtlTcpSession session, CancellationToken cancellationToken)
+    private async Task<RtlTcpDongleInfo> ConnectRtlTcpAsync(RtlTcpSession session, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Cancellation.Token);
         timeout.CancelAfter(ConnectTimeout);
@@ -440,11 +442,21 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
                 }
             }
 
+            // A stop can detach the stream at any moment, including between the check above and here.
+            if (session.Stream is not { } stream)
+            {
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
             using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
 
             try
             {
-                var stream = session.Stream!;
                 var interval = Stopwatch.StartNew();
                 var levels = new LevelAccumulator();
 
@@ -657,6 +669,10 @@ public sealed class HardwareSourceManager : IHardwareSourceManager, IDisposable
             {
                 // The reader notices the cancellation on its next read; nothing else to wait for.
                 // The token source is left undisposed because that reader may still check it.
+            }
+            catch (Exception)
+            {
+                // The reader's failure is not the stop's: the source is going offline either way.
             }
         }
     }

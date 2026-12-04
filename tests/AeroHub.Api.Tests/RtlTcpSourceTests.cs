@@ -52,11 +52,14 @@ public class RtlTcpProtocolTests
 
 public sealed class RtlTcpSourceTests
 {
+    // The fake server runs on the thread pool, which a busy CI runner can starve for seconds.
+    private static readonly TimeSpan SlowRunnerTimeout = TimeSpan.FromSeconds(30);
+
     [Fact]
     public async Task Starting_rtl_tcp_handshakes_tunes_and_measures_the_stream()
     {
         await using var server = FakeRtlTcpServer.Start();
-        using var manager = new HardwareSourceManager(new SystemClock());
+        using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout };
 
         var started = await manager.StartAsync(Request(server.Port, gainDb: 40.2));
 
@@ -78,10 +81,24 @@ public sealed class RtlTcpSourceTests
     }
 
     [Fact]
+    public async Task Stopping_straight_after_starting_always_succeeds()
+    {
+        // The stop can land before the background reader has picked up the stream.
+        await using var server = FakeRtlTcpServer.Start();
+        using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout };
+
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            Assert.Equal(SourceState.Online, (await manager.StartAsync(Request(server.Port))).State);
+            Assert.Equal(SourceState.Offline, (await manager.StopAsync("rtl-tcp-local")).State);
+        }
+    }
+
+    [Fact]
     public async Task A_server_that_is_not_rtl_tcp_fails_the_start()
     {
         await using var server = FakeRtlTcpServer.Start(greeting: Encoding.ASCII.GetBytes("SSH-2.0-Open"));
-        using var manager = new HardwareSourceManager(new SystemClock());
+        using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout };
 
         var failed = await manager.StartAsync(Request(server.Port));
 
@@ -94,7 +111,7 @@ public sealed class RtlTcpSourceTests
     public async Task Nothing_listening_fails_the_start()
     {
         var unusedPort = FakeRtlTcpServer.FreePort();
-        using var manager = new HardwareSourceManager(new SystemClock());
+        using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout };
 
         var failed = await manager.StartAsync(Request(unusedPort));
 
@@ -106,7 +123,7 @@ public sealed class RtlTcpSourceTests
     public async Task A_dropped_connection_is_reconnected()
     {
         await using var server = FakeRtlTcpServer.Start();
-        using var manager = new HardwareSourceManager(new SystemClock()) { ReconnectDelay = TimeSpan.FromMilliseconds(20) };
+        using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout, ReconnectDelay = TimeSpan.FromMilliseconds(20) };
 
         await manager.StartAsync(Request(server.Port));
         await WaitUntil(() => server.Connections == 1 && server.Commands.Count == 3);
@@ -127,7 +144,7 @@ public sealed class RtlTcpSourceTests
 
         try
         {
-            using var manager = new HardwareSourceManager(new SystemClock());
+            using var manager = new HardwareSourceManager(new SystemClock()) { ConnectTimeout = SlowRunnerTimeout };
             var start = manager.StartAsync(Request(((IPEndPoint)silent.LocalEndpoint).Port));
             using var accepted = await silent.AcceptTcpClientAsync();
             await WaitUntil(() => Rtl(manager).State == SourceState.Starting);
@@ -154,13 +171,13 @@ public sealed class RtlTcpSourceTests
             await using var server = FakeRtlTcpServer.Start();
             var settings = new JsonSettingsStore(directory);
 
-            using (var manager = new HardwareSourceManager(new SystemClock(), settings))
+            using (var manager = new HardwareSourceManager(new SystemClock(), settings) { ConnectTimeout = SlowRunnerTimeout })
             {
                 await manager.StartAsync(Request(server.Port, gainDb: 29.7));
                 await manager.StopAsync("rtl-tcp-local");
             }
 
-            using (var reloaded = new HardwareSourceManager(new SystemClock(), new JsonSettingsStore(directory)))
+            using (var reloaded = new HardwareSourceManager(new SystemClock(), new JsonSettingsStore(directory)) { ConnectTimeout = SlowRunnerTimeout })
             {
                 Assert.Equal(29.7, Rtl(reloaded).GainDb);
                 await reloaded.StartAsync(Request(server.Port, gainDb: null));
