@@ -52,7 +52,7 @@ Current ADS-B-specific diagnostics:
 - `IMPORT_ADSB_STALE`: position age exceeds the starter stale threshold.
 - `IMPORT_ADSB_INVALID_POSITION`: latitude or longitude is out of bounds.
 
-The track store also expires current tracks after 15 minutes without a fresher update.
+The track store also expires current tracks after the configured stale-track timeout (`StaleTrackTimeoutMinutes`, default 15 minutes) without a fresher update. Still-fresh persisted tracks are loaded back into memory on startup, and expired tracks are pruned from memory.
 
 ## UI
 

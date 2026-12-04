@@ -8,6 +8,7 @@ public sealed class InMemoryMessageBus(IRecordStore? recordStore = null) : IMess
     private const int MaximumStoredMessages = 500;
     private readonly object _gate = new();
     private readonly List<NormalizedAviationMessage> _messages = [];
+    private bool _hydrated;
 
     public event EventHandler<NormalizedAviationMessage>? MessageReceived;
 
@@ -17,6 +18,7 @@ public sealed class InMemoryMessageBus(IRecordStore? recordStore = null) : IMess
 
         lock (_gate)
         {
+            EnsureHydrated();
             _messages.Add(message);
             recordStore?.SaveMessage(message);
 
@@ -36,14 +38,33 @@ public sealed class InMemoryMessageBus(IRecordStore? recordStore = null) : IMess
 
         lock (_gate)
         {
-            var sourceMessages = _messages.Count == 0 && recordStore is not null
-                ? recordStore.GetRecentMessages(boundedLimit)
-                : _messages;
+            EnsureHydrated();
 
-            return sourceMessages
+            return _messages
                 .OrderByDescending(message => message.Sequence)
                 .Take(boundedLimit)
                 .ToArray();
         }
+    }
+
+    /// <summary>
+    /// Seeds the recent-message window from the record store once, so persisted history
+    /// stays visible after a restart instead of disappearing on the first new message.
+    /// </summary>
+    private void EnsureHydrated()
+    {
+        if (_hydrated)
+        {
+            return;
+        }
+
+        _hydrated = true;
+
+        if (recordStore is null)
+        {
+            return;
+        }
+
+        _messages.InsertRange(0, recordStore.GetRecentMessages(MaximumStoredMessages).OrderBy(message => message.Sequence));
     }
 }

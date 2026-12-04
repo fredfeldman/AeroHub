@@ -325,7 +325,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
             _aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
 
-            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(entry.SeenPos ?? 0);
+            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.SeenPos ?? 0));
             var track = new AircraftTrackSnapshot(
                 hex,
                 updatedAtUtc,

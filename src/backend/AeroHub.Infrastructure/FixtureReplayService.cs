@@ -4,9 +4,13 @@ using AeroHub.Decoders.Acars;
 
 namespace AeroHub.Infrastructure;
 
-public sealed class FixtureReplayService(IMessageBus messageBus, IClock clock, IAcarsMessageParser acarsMessageParser) : IFixtureReplayService
+public sealed class FixtureReplayService(
+    IMessageBus messageBus,
+    IClock clock,
+    IAcarsMessageParser acarsMessageParser,
+    IMessageSequence? messageSequence = null) : IFixtureReplayService
 {
-    private long _sequence;
+    private readonly IMessageSequence _messageSequence = messageSequence ?? new MessageSequence();
 
     public async Task<FixtureReplayResult> ReplayAcarsAsync(CancellationToken cancellationToken = default)
     {
@@ -49,7 +53,7 @@ public sealed class FixtureReplayService(IMessageBus messageBus, IClock clock, I
         double frequencyMHz,
         int fixtureNumber)
     {
-        var sequence = Interlocked.Increment(ref _sequence);
+        var sequence = _messageSequence.Next();
 
         return acarsMessageParser.Parse(new AcarsParserInput(
             rawPayload,

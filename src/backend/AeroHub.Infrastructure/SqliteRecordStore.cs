@@ -34,6 +34,81 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         _connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
         _connection.Open();
         InitializeSchema();
+        NormalizeStoredTimestampsToUtc();
+    }
+
+    /// <summary>
+    /// Time columns are compared as text, which is only correct when every value uses the
+    /// same offset. All writes go through this helper so stored times are always UTC.
+    /// </summary>
+    private static string ToStorageTime(DateTimeOffset value) => value.ToUniversalTime().ToString("O");
+
+    private static readonly (string Table, string Column)[] TimeColumns =
+    [
+        ("messages", "received_at_utc"),
+        ("aircraft_tracks", "updated_at_utc"),
+        ("import_diagnostics", "occurred_at_utc"),
+        ("aircraft_positions", "recorded_at_utc"),
+        ("sonde_tracks", "updated_at_utc"),
+        ("sonde_positions", "recorded_at_utc"),
+    ];
+
+    /// <summary>
+    /// One-time migration (schema user_version 1): older builds stored times with their
+    /// original offset, which breaks text comparisons. Rewrite any non-UTC value as UTC.
+    /// </summary>
+    private void NormalizeStoredTimestampsToUtc()
+    {
+        using (var versionCommand = _connection.CreateCommand())
+        {
+            versionCommand.CommandText = "PRAGMA user_version;";
+
+            if (Convert.ToInt64(versionCommand.ExecuteScalar() ?? 0L) >= 1)
+            {
+                return;
+            }
+        }
+
+        using var transaction = _connection.BeginTransaction();
+
+        foreach (var (table, column) in TimeColumns)
+        {
+            var updates = new List<(long RowId, string Value)>();
+
+            using (var select = _connection.CreateCommand())
+            {
+                select.Transaction = transaction;
+                select.CommandText = $"SELECT rowid, {column} FROM {table} WHERE {column} NOT LIKE '%+00:00';";
+                using var reader = select.ExecuteReader();
+
+                while (reader.Read())
+                {
+                    if (DateTimeOffset.TryParse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsed))
+                    {
+                        updates.Add((reader.GetInt64(0), ToStorageTime(parsed)));
+                    }
+                }
+            }
+
+            foreach (var (rowId, value) in updates)
+            {
+                using var update = _connection.CreateCommand();
+                update.Transaction = transaction;
+                update.CommandText = $"UPDATE {table} SET {column} = @value WHERE rowid = @rowId;";
+                update.Parameters.AddWithValue("@value", value);
+                update.Parameters.AddWithValue("@rowId", rowId);
+                update.ExecuteNonQuery();
+            }
+        }
+
+        using (var setVersion = _connection.CreateCommand())
+        {
+            setVersion.Transaction = transaction;
+            setVersion.CommandText = "PRAGMA user_version = 1;";
+            setVersion.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
     }
 
     private void InitializeSchema()
@@ -99,7 +174,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 """;
             command.Parameters.AddWithValue("@id", message.Id);
             command.Parameters.AddWithValue("@sequence", message.Sequence);
-            command.Parameters.AddWithValue("@receivedAtUtc", message.ReceivedAtUtc.ToString("O"));
+            command.Parameters.AddWithValue("@receivedAtUtc", ToStorageTime(message.ReceivedAtUtc));
             command.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(message, _jsonOptions));
             command.ExecuteNonQuery();
         }
@@ -123,6 +198,16 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
+    public long GetMaxMessageSequence()
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT COALESCE(MAX(sequence), 0) FROM messages;";
+            return Convert.ToInt64(command.ExecuteScalar() ?? 0L);
+        }
+    }
+
     public bool SaveTrack(AircraftTrackSnapshot track)
     {
         lock (_gate)
@@ -137,7 +222,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 WHERE aircraft_tracks.updated_at_utc < excluded.updated_at_utc;
                 """;
             command.Parameters.AddWithValue("@id", track.AircraftIdentifier);
-            command.Parameters.AddWithValue("@updatedAtUtc", track.UpdatedAtUtc.ToString("O"));
+            command.Parameters.AddWithValue("@updatedAtUtc", ToStorageTime(track.UpdatedAtUtc));
             command.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(track, _jsonOptions));
             return command.ExecuteNonQuery() > 0;
         }
@@ -153,7 +238,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 WHERE updated_at_utc >= @cutoff
                 ORDER BY aircraft_identifier;
                 """;
-            command.Parameters.AddWithValue("@cutoff", (utcNow - staleAfter).ToString("O"));
+            command.Parameters.AddWithValue("@cutoff", ToStorageTime(utcNow - staleAfter));
 
             return ReadPayloads<AircraftTrackSnapshot>(command);
         }
@@ -169,7 +254,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 VALUES (@id, @occurredAtUtc, @payload);
                 """;
             command.Parameters.AddWithValue("@id", diagnostic.Id);
-            command.Parameters.AddWithValue("@occurredAtUtc", diagnostic.OccurredAtUtc.ToString("O"));
+            command.Parameters.AddWithValue("@occurredAtUtc", ToStorageTime(diagnostic.OccurredAtUtc));
             command.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(diagnostic, _jsonOptions));
             command.ExecuteNonQuery();
         }
@@ -207,7 +292,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                     VALUES (@id, @recordedAtUtc, @payload);
                     """;
                 insertCommand.Parameters.AddWithValue("@id", sample.AircraftIdentifier);
-                insertCommand.Parameters.AddWithValue("@recordedAtUtc", sample.RecordedAtUtc.ToString("O"));
+                insertCommand.Parameters.AddWithValue("@recordedAtUtc", ToStorageTime(sample.RecordedAtUtc));
                 insertCommand.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(sample, _jsonOptions));
                 insertCommand.ExecuteNonQuery();
             }
@@ -270,7 +355,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 WHERE sonde_tracks.updated_at_utc < excluded.updated_at_utc;
                 """;
             command.Parameters.AddWithValue("@serial", track.Serial);
-            command.Parameters.AddWithValue("@updatedAtUtc", track.UpdatedAtUtc.ToString("O"));
+            command.Parameters.AddWithValue("@updatedAtUtc", ToStorageTime(track.UpdatedAtUtc));
             command.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(track, _jsonOptions));
             return command.ExecuteNonQuery() > 0;
         }
@@ -286,7 +371,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 WHERE updated_at_utc >= @cutoff
                 ORDER BY serial;
                 """;
-            command.Parameters.AddWithValue("@cutoff", (utcNow - staleAfter).ToString("O"));
+            command.Parameters.AddWithValue("@cutoff", ToStorageTime(utcNow - staleAfter));
 
             return ReadPayloads<SondeTelemetrySnapshot>(command);
         }
@@ -306,7 +391,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                     VALUES (@serial, @recordedAtUtc, @payload);
                     """;
                 insertCommand.Parameters.AddWithValue("@serial", sample.Serial);
-                insertCommand.Parameters.AddWithValue("@recordedAtUtc", sample.RecordedAtUtc.ToString("O"));
+                insertCommand.Parameters.AddWithValue("@recordedAtUtc", ToStorageTime(sample.RecordedAtUtc));
                 insertCommand.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(sample, _jsonOptions));
                 insertCommand.ExecuteNonQuery();
             }
@@ -374,9 +459,9 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
     {
         lock (_gate)
         {
-            var messageCutoff = utcNow.AddDays(-Math.Max(1, policy.MessageRetentionDays)).ToString("O");
-            var trackCutoff = utcNow.AddDays(-Math.Max(1, policy.TrackRetentionDays)).ToString("O");
-            var diagnosticCutoff = utcNow.AddDays(-Math.Max(1, policy.DiagnosticRetentionDays)).ToString("O");
+            var messageCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.MessageRetentionDays));
+            var trackCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.TrackRetentionDays));
+            var diagnosticCutoff = ToStorageTime(StorageRules.RetentionCutoff(utcNow, policy.DiagnosticRetentionDays));
 
             var messagesRemoved = DeleteWhereBefore("messages", "received_at_utc", messageCutoff);
             var tracksRemoved = DeleteWhereBefore("aircraft_tracks", "updated_at_utc", trackCutoff);
@@ -393,8 +478,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
     {
         lock (_gate)
         {
-            var safeName = string.Join("-", exportName.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
-            var exportPath = Path.Combine(Path.GetDirectoryName(_databasePath)!, "exports", string.IsNullOrWhiteSpace(safeName) ? "snapshot" : safeName);
+            var exportPath = Path.Combine(Path.GetDirectoryName(_databasePath)!, "exports", StorageRules.SafeExportName(exportName));
             Directory.CreateDirectory(exportPath);
 
             var messageCount = ExportTable("messages", Path.Combine(exportPath, "messages.jsonl"));

@@ -148,7 +148,7 @@ The map combines aircraft tracks, radiosonde positions, and nearby radio navigat
 
 The shared altitude filter is in feet. Remote ID geodetic and height-above-ground values are shown separately in meters in the drone panel and are not substituted into this generic aircraft altitude filter.
 
-Select a track to inspect its identifier, source, confidence, position, altitude/speed/heading when available, and update time. Aircraft positions are retained in a bounded position history for map trails and history playback. The aircraft store expires tracks after 15 minutes without a fresh update by default; the saved stale-track setting is shown in Settings. The one-hour map filter is a separate display filter.
+Select a track to inspect its identifier, source, confidence, position, altitude/speed/heading when available, and update time. Aircraft positions are retained in a bounded position history for map trails and history playback. The aircraft store expires tracks after 15 minutes without a fresh update by default; change this with the **Stale Track Expiry** setting. Fresh tracks saved before a backend restart are restored on startup. The one-hour map filter is a separate display filter.
 
 ## 9. ADS-B and dump1090/readsb
 
@@ -223,7 +223,7 @@ Settings are saved through **Save Settings** and persisted by the backend. Curre
 - **dump1090 Default Host:** saved host value for the network ADS-B source.
 - **Auto-connect on backend startup:** automatically reconnect to the configured dump1090 endpoint when a host is configured.
 
-WEFAX polarity/slant controls update their settings as they are changed. Dump1090 host, port, path, and poll interval can also be entered in the network ADS-B panel; connecting there saves the connection settings and enables auto-connect. The current settings file is under the app data directory at `data/store/settings.json`, with a backup file used for recovery. Packaged installs keep this data in the app's runtime data location, not in the source checkout.
+WEFAX polarity/slant controls update their settings as they are changed. Dump1090 host, port, path, and poll interval can also be entered in the network ADS-B panel; connecting there saves the connection settings and enables auto-connect. Settings are saved to `settings.json` (with a `settings.json.backup` copy used for recovery) in the AeroHub data directory, `%LOCALAPPDATA%\AeroHub\data\store` by default. Set `Storage:DataDirectory` in `appsettings.json` or the `Storage__DataDirectory` environment variable to use another folder. On first start, data from the older `data/store` folder next to the executable is copied (not moved) into the new location.
 
 ## 15. Storage, Export, and Retention
 
@@ -233,7 +233,7 @@ The Aircraft panel includes **Refresh Storage**, **Export Snapshot**, and **Appl
 - **Export Snapshot** writes the current supported persistent records to an export folder and reports exported messages, tracks, and diagnostics.
 - **Apply Retention** asks for confirmation because it permanently removes expired records. The current UI action uses the API defaults: messages older than 30 days, tracks older than 30 days, and diagnostics older than 14 days.
 
-The persistent record store uses SQLite at `data/store/aerohub.db`. Settings are stored separately as JSON. Aircraft position history is bounded per aircraft. Remote ID observations are currently an in-memory-only feature and are not part of persistent record counts or snapshot exports. Review the export and retention result messages before relying on a data archive.
+The persistent record store uses SQLite at `aerohub.db` in the AeroHub data directory. Retention also runs automatically at startup and every 6 hours with the same defaults; adjust or disable it under `Storage:Retention` (`MessageDays`, `TrackDays`, `DiagnosticDays`, `IntervalHours`, `Enabled`). Settings are stored separately as JSON. Aircraft position history is bounded per aircraft. Remote ID observations are currently an in-memory-only feature and are not part of persistent record counts or snapshot exports. Review the export and retention result messages before relying on a data archive.
 
 ## 16. API and Live Updates
 

@@ -14,11 +14,18 @@ public sealed class FileNdjsonImportManager(
     IAircraftRegistryLookup aircraftRegistryLookup,
     IRecordStore? recordStore = null,
     ISondeTrackStore? sondeTrackStore = null,
-    IRemoteIdObservationStore? remoteIdObservationStore = null) : IImportManager
+    IRemoteIdObservationStore? remoteIdObservationStore = null,
+    IMessageSequence? messageSequence = null) : IImportManager
 {
     private const int MaximumDiagnostics = 200;
     private const int MaximumRecordBytes = 4096;
+
+    // Source timestamps further ahead of the receive time than this are treated as bad
+    // clocks: accepting them would pin a track as "newest" and block every real update.
+    private static readonly TimeSpan MaximumClockSkew = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+    private readonly IMessageSequence _messageSequence = messageSequence ?? new MessageSequence(recordStore);
+    private readonly HashSet<string> _runningImports = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private readonly List<ImportDiagnostic> _diagnostics = [];
     private readonly Dictionary<string, ImportStateSnapshot> _imports = new(StringComparer.OrdinalIgnoreCase)
@@ -80,8 +87,6 @@ public sealed class FileNdjsonImportManager(
             0,
             null)
     };
-    private long _sequence;
-    private int _diagnosticSequence;
 
     private static JsonSerializerOptions CreateJsonOptions()
     {
@@ -116,6 +121,49 @@ public sealed class FileNdjsonImportManager(
     }
 
     public async Task<ImportReplayResult> StartImportAsync(string importId, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            if (!_imports.TryGetValue(importId, out var known))
+            {
+                throw new InvalidOperationException($"Unknown import source '{importId}'.");
+            }
+
+            importId = known.Id;
+
+            if (!_runningImports.Add(importId))
+            {
+                throw new InvalidOperationException($"Import '{importId}' is already running.");
+            }
+        }
+
+        try
+        {
+            return await RunImportAsync(importId, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            SetTerminalState(importId, SourceState.Offline, "Import was cancelled before it finished.");
+            throw;
+        }
+        catch (Exception exception)
+        {
+            // Never leave an import stuck in Starting: a missing fixture, a store failure or a
+            // throwing subscriber all end the run as Failed with a diagnostic.
+            SetTerminalState(importId, SourceState.Failed, exception.Message);
+            AddDiagnostic(importId, "Error", "IMPORT_FAILED", $"Import failed: {exception.Message}", null);
+            throw;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _runningImports.Remove(importId);
+            }
+        }
+    }
+
+    private async Task<ImportReplayResult> RunImportAsync(string importId, CancellationToken cancellationToken)
     {
         if (string.Equals(importId, "local-adsb-readsb-json", StringComparison.OrdinalIgnoreCase))
         {
@@ -208,14 +256,21 @@ public sealed class FileNdjsonImportManager(
                 continue;
             }
 
+            var receivedAtUtc = clock.UtcNow;
+
+            if (IsTooFarInFuture(record.OriginalTimestampUtc, receivedAtUtc))
+            {
+                rejected++;
+                AddFutureTimestampDiagnostic(importId, "ACARS record", record.OriginalTimestampUtc, rawReference);
+                continue;
+            }
+
             if (record.OriginalTimestampUtc is not null && previousOriginalTimestampUtc is not null && record.OriginalTimestampUtc < previousOriginalTimestampUtc)
             {
                 rejected++;
                 AddDiagnostic(importId, "Warning", "IMPORT_OUT_OF_ORDER", "Decoded-data import record timestamp moved backward and was quarantined.", rawReference);
                 continue;
             }
-
-            previousOriginalTimestampUtc = record.OriginalTimestampUtc ?? previousOriginalTimestampUtc;
 
             if (record.Kind is not null && record.Kind != AviationMessageKind.Acars)
             {
@@ -224,8 +279,10 @@ public sealed class FileNdjsonImportManager(
                 continue;
             }
 
-            var sequence = Interlocked.Increment(ref _sequence);
-            var receivedAtUtc = clock.UtcNow;
+            // Only records that are actually accepted move the ordering watermark.
+            previousOriginalTimestampUtc = record.OriginalTimestampUtc ?? previousOriginalTimestampUtc;
+
+            var sequence = _messageSequence.Next();
             var message = acarsMessageParser.Parse(new AcarsParserInput(
                 record.RawPayload,
                 sequence,
@@ -313,7 +370,9 @@ public sealed class FileNdjsonImportManager(
                 continue;
             }
 
-            if (record.SeenPos is > 900)
+            var seenPositionSeconds = record.SeenPositionSeconds;
+
+            if (seenPositionSeconds is > 900)
             {
                 rejected++;
                 AddDiagnostic(importId, "Warning", "IMPORT_ADSB_STALE", $"ADS-B aircraft {hex} position is stale and was quarantined.", rawReference);
@@ -328,14 +387,18 @@ public sealed class FileNdjsonImportManager(
             }
 
             var receivedAtUtc = clock.UtcNow;
-            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(record.SeenPos ?? 0);
+
+            // A negative "seen" age would date the position in the future; treat it as "just now".
+            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, seenPositionSeconds ?? 0));
             aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
+            var aircraftType = record.EffectiveAircraftType;
+            var registration = record.EffectiveRegistration;
             var track = new AircraftTrackSnapshot(
                 hex,
                 updatedAtUtc,
                 record.Lat,
                 record.Lon,
-                record.AltBaro,
+                record.AltitudeFeet,
                 importId,
                 ParserConfidence.Observed,
                 string.IsNullOrWhiteSpace(record.Flight) ? null : record.Flight.Trim(),
@@ -356,8 +419,8 @@ public sealed class FileNdjsonImportManager(
                     receivedAtUtc,
                     rawReference),
                 EmitterCategory: string.IsNullOrWhiteSpace(record.Category) ? null : record.Category,
-                AircraftType: string.IsNullOrWhiteSpace(record.AircraftType) ? registryEntry.IcaoTypeCode : record.AircraftType,
-                Registration: string.IsNullOrWhiteSpace(record.Registration) ? registryEntry.Registration : record.Registration.Trim(),
+                AircraftType: string.IsNullOrWhiteSpace(aircraftType) ? registryEntry.IcaoTypeCode : aircraftType.Trim(),
+                Registration: string.IsNullOrWhiteSpace(registration) ? registryEntry.Registration : registration.Trim(),
                 OperatorName: registryEntry.Operator,
                 IsMilitary: registryEntry.IsMilitary);
 
@@ -457,7 +520,16 @@ public sealed class FileNdjsonImportManager(
             }
 
             var receivedAtUtc = clock.UtcNow;
-            var updatedAtUtc = record.OriginalTimestampUtc ?? receivedAtUtc - TimeSpan.FromSeconds(record.SeenSeconds ?? 0);
+
+            if (IsTooFarInFuture(record.OriginalTimestampUtc, receivedAtUtc))
+            {
+                rejected++;
+                AddFutureTimestampDiagnostic(importId, $"Remote ID observation for {uasId}", record.OriginalTimestampUtc, rawReference);
+                continue;
+            }
+
+            var updatedAtUtc = record.OriginalTimestampUtc?.ToUniversalTime()
+                ?? receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, record.SeenSeconds ?? 0));
             var operationType = string.IsNullOrWhiteSpace(record.OperationType) ? null : record.OperationType.Trim();
             var serialNumber = string.IsNullOrWhiteSpace(record.SerialNumber) ? null : record.SerialNumber.Trim();
             var provenance = new IngestionProvenance(
@@ -652,7 +724,15 @@ public sealed class FileNdjsonImportManager(
             }
 
             var receivedAtUtc = clock.UtcNow;
-            var updatedAtUtc = record.OriginalTimestampUtc ?? receivedAtUtc;
+
+            if (IsTooFarInFuture(record.OriginalTimestampUtc, receivedAtUtc))
+            {
+                rejected++;
+                AddFutureTimestampDiagnostic(importId, $"Radiosonde {serial}", record.OriginalTimestampUtc, rawReference);
+                continue;
+            }
+
+            var updatedAtUtc = record.OriginalTimestampUtc?.ToUniversalTime() ?? receivedAtUtc;
             var track = new SondeTelemetrySnapshot(
                 serial,
                 updatedAtUtc,
@@ -780,12 +860,12 @@ public sealed class FileNdjsonImportManager(
                 continue;
             }
 
-            var sequence = Interlocked.Increment(ref _sequence);
+            var sequence = _messageSequence.Next();
             var receivedAtUtc = clock.UtcNow;
             var provenance = new IngestionProvenance(
                 IngestionPath.ExternalProcess,
                 importId,
-                _imports[importId].Name,
+                GetImportName(importId),
                 record.SourceApp ?? sourceApp,
                 record.SourceFormat ?? sourceFormat,
                 "FileNdjsonImportManager",
@@ -796,7 +876,7 @@ public sealed class FileNdjsonImportManager(
 
             var kind = record.Kind ?? AviationMessageKind.Acars;
             var message = kind == AviationMessageKind.Acars
-                ? acarsMessageParser.Parse(new AcarsParserInput(payload, sequence, receivedAtUtc, provenance, record.FrequencyMHz, record.Transport ?? record.Transport ?? domain.ToUpperInvariant()))
+                ? acarsMessageParser.Parse(new AcarsParserInput(payload, sequence, receivedAtUtc, provenance, record.FrequencyMHz, record.Transport ?? domain.ToUpperInvariant()))
                 : CreateExternalPlaceholderMessage(sequence, receivedAtUtc, kind, payload, record, provenance, domain);
 
             if (kind == AviationMessageKind.AdsC)
@@ -970,6 +1050,42 @@ public sealed class FileNdjsonImportManager(
         throw new FileNotFoundException($"Could not find fixtures/imports/{domain}/{fileName}.");
     }
 
+    private static bool IsTooFarInFuture(DateTimeOffset? sourceTimestamp, DateTimeOffset receivedAtUtc)
+    {
+        return sourceTimestamp is { } timestamp && timestamp - receivedAtUtc > MaximumClockSkew;
+    }
+
+    private void AddFutureTimestampDiagnostic(string importId, string subject, DateTimeOffset? sourceTimestamp, string rawReference)
+    {
+        AddDiagnostic(
+            importId,
+            "Warning",
+            "IMPORT_TIMESTAMP_IN_FUTURE",
+            $"{subject} has timestamp {sourceTimestamp:O}, more than {MaximumClockSkew.TotalMinutes:0} minutes ahead of the receive time, and was quarantined.",
+            rawReference);
+    }
+
+    private string GetImportName(string importId)
+    {
+        lock (_gate)
+        {
+            return _imports[importId].Name;
+        }
+    }
+
+    private void SetTerminalState(string importId, SourceState state, string lastError)
+    {
+        ImportStateSnapshot snapshot;
+
+        lock (_gate)
+        {
+            snapshot = _imports[importId] with { State = state, LastError = lastError };
+            _imports[importId] = snapshot;
+        }
+
+        ImportStateChanged?.Invoke(this, snapshot);
+    }
+
     private void SetState(string importId, SourceState state, long accepted, long rejected, string? lastError)
     {
         ImportStateSnapshot snapshot;
@@ -993,7 +1109,8 @@ public sealed class FileNdjsonImportManager(
     private void AddDiagnostic(string importId, string severity, string code, string message, string? rawReference)
     {
         var diagnostic = new ImportDiagnostic(
-            $"import-diagnostic-{Interlocked.Increment(ref _diagnosticSequence)}",
+            // Diagnostics are persisted, so their IDs must stay unique across restarts.
+            $"import-diagnostic-{Guid.NewGuid():N}",
             clock.UtcNow,
             importId,
             severity,
