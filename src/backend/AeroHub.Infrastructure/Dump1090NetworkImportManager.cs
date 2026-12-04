@@ -31,6 +31,13 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     private Task? _loopTask;
     private int _diagnosticSequence;
 
+    // Poll-loop only: when each quarantine reason was last summarised, so a feed that keeps
+    // sending the same bad entries every second doesn't flood the diagnostics list and hub.
+    private readonly Dictionary<string, DateTimeOffset> _lastQuarantineSummaryAtUtc = new(StringComparer.Ordinal);
+
+    public static readonly TimeSpan QuarantineSummaryInterval = TimeSpan.FromMinutes(1);
+    private const int MaximumHexesInSummary = 10;
+
     public Dump1090NetworkImportManager(
         IHttpClientFactory httpClientFactory,
         IClock clock,
@@ -294,6 +301,20 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             return (accepted, rejected);
         }
 
+        var quarantined = new Dictionary<string, QuarantineGroup>(StringComparer.Ordinal);
+
+        void Quarantine(string code, string label, string hex, string rawReference)
+        {
+            rejected++;
+
+            if (!quarantined.TryGetValue(code, out var group))
+            {
+                quarantined[code] = group = new QuarantineGroup(label, rawReference);
+            }
+
+            group.Hexes.Add(hex);
+        }
+
         var receivedAtUtc = _clock.UtcNow;
 
         foreach (var entry in response.Aircraft)
@@ -302,8 +323,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
             if (entry.Hex is not { Length: 6 } hex)
             {
-                rejected++;
-                AddDiagnostic("Warning", "IMPORT_SCHEMA_MISMATCH", "dump1090 aircraft entry is missing a six-character hex address and was quarantined.", rawReference);
+                Quarantine("IMPORT_SCHEMA_MISMATCH", "missing a six-character hex address", entry.Hex ?? "(none)", rawReference);
                 continue;
             }
 
@@ -311,15 +331,13 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
             if (entry.SeenPos is > 900)
             {
-                rejected++;
-                AddDiagnostic("Warning", "IMPORT_ADSB_STALE", $"dump1090 aircraft {hex} position is stale and was quarantined.", rawReference);
+                Quarantine("IMPORT_ADSB_STALE", "a stale position", hex, rawReference);
                 continue;
             }
 
             if (!IsValidCoordinate(entry.Lat, entry.Lon))
             {
-                rejected++;
-                AddDiagnostic("Warning", "IMPORT_ADSB_INVALID_POSITION", $"dump1090 aircraft {hex} has invalid coordinates and was quarantined.", rawReference);
+                Quarantine("IMPORT_ADSB_INVALID_POSITION", "invalid coordinates", hex, rawReference);
                 continue;
             }
 
@@ -357,19 +375,41 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                 OperatorName: registryEntry.Operator,
                 IsMilitary: registryEntry.IsMilitary);
 
+            // dump1090 re-sends every aircraft on every poll, so a position that is not newer
+            // than the stored track is simply "no new data", not a fault worth reporting.
             if (_aircraftTrackStore.Upsert(track))
             {
                 accepted++;
-                AddDiagnostic("Info", "IMPORT_RECORD_ACCEPTED", $"Imported dump1090 aircraft {hex}.", rawReference);
-            }
-            else
-            {
-                rejected++;
-                AddDiagnostic("Warning", "IMPORT_OUT_OF_ORDER", $"dump1090 aircraft {hex} update was older than the current track and was quarantined.", rawReference);
             }
         }
 
+        foreach (var (code, group) in quarantined)
+        {
+            if (_lastQuarantineSummaryAtUtc.TryGetValue(code, out var lastAtUtc) && receivedAtUtc - lastAtUtc < QuarantineSummaryInterval)
+            {
+                continue;
+            }
+
+            _lastQuarantineSummaryAtUtc[code] = receivedAtUtc;
+            var listed = string.Join(", ", group.Hexes.Take(MaximumHexesInSummary));
+            var more = group.Hexes.Count > MaximumHexesInSummary ? $" and {group.Hexes.Count - MaximumHexesInSummary} more" : string.Empty;
+            AddDiagnostic(
+                "Warning",
+                code,
+                $"{group.Hexes.Count} dump1090 aircraft with {group.Label} were quarantined: {listed}{more}.",
+                group.FirstRawReference);
+        }
+
         return (accepted, rejected);
+    }
+
+    private sealed class QuarantineGroup(string label, string firstRawReference)
+    {
+        public string Label { get; } = label;
+
+        public string FirstRawReference { get; } = firstRawReference;
+
+        public List<string> Hexes { get; } = [];
     }
 
     private static double? ParseAltBaro(JsonElement? raw)

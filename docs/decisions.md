@@ -80,7 +80,7 @@ This file records editable project decisions made before implementation.
 1. First aircraft-track source is `local-adsb-readsb-json`.
 2. ADS-B import records update `InMemoryAircraftTrackStore` rather than the ACARS message parser.
 3. Track API is `GET /api/aircraft`.
-4. SignalR events are `aircraft.updated` and `aircraft.snapshot`.
+4. SignalR events are `aircraft.updated` and `aircraft.snapshot`. (Superseded in Phase C: `aircraft.updated` became the coalesced `aircraft.batch` event; see `api-contract.md`.)
 5. Track correlation group IDs use the starter format `adsb-{ICAO}`.
 6. Current tracks expire after 15 minutes without a fresher update.
 7. React uses a table plus map placeholder until a real map library decision is made.

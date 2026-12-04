@@ -19,10 +19,27 @@ public sealed class SignalRMessageBroadcaster(
     IFeederManager feederManager,
     ISettingsStore settingsStore,
     IHubContext<AeroHubHub> hubContext,
+    IConfiguration configuration,
     ILogger<SignalRMessageBroadcaster> logger) : IHostedService
 {
+    public const string AircraftBatchEvent = "aircraft.batch";
+    public const int DefaultAircraftBatchIntervalMilliseconds = 250;
+
+    // Aircraft tracks update far faster than a browser needs to redraw them (every poll, for
+    // every aircraft in view). They are coalesced per aircraft and sent as one batch per tick.
+    private readonly CoalescingBuffer<AircraftTrackSnapshot> _aircraftUpdates = new();
+    private CancellationTokenSource? _flushCts;
+    private Task? _flushLoop;
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        var intervalMilliseconds = Math.Clamp(
+            configuration.GetValue("SignalR:AircraftBatchIntervalMilliseconds", DefaultAircraftBatchIntervalMilliseconds),
+            50,
+            5000);
+        _flushCts = new CancellationTokenSource();
+        _flushLoop = RunAircraftFlushLoopAsync(TimeSpan.FromMilliseconds(intervalMilliseconds), _flushCts.Token);
+
         messageBus.MessageReceived += OnMessageReceived;
         importManager.DiagnosticReceived += OnImportDiagnosticReceived;
         importManager.ImportStateChanged += OnImportStateChanged;
@@ -46,7 +63,7 @@ public sealed class SignalRMessageBroadcaster(
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         messageBus.MessageReceived -= OnMessageReceived;
         importManager.DiagnosticReceived -= OnImportDiagnosticReceived;
@@ -68,7 +85,46 @@ public sealed class SignalRMessageBroadcaster(
         feederManager.DiagnosticReceived -= OnFeederDiagnosticReceived;
         feederManager.FeederStateChanged -= OnFeederStateChanged;
         settingsStore.SettingsChanged -= OnSettingsChanged;
-        return Task.CompletedTask;
+
+        // The host can call StopAsync more than once during shutdown; only the first call
+        // takes ownership of the flush loop.
+        var flushCts = Interlocked.Exchange(ref _flushCts, null);
+
+        if (flushCts is null)
+        {
+            return;
+        }
+
+        await flushCts.CancelAsync().ConfigureAwait(false);
+
+        if (_flushLoop is { } flushLoop)
+        {
+            await flushLoop.ConfigureAwait(false);
+        }
+
+        flushCts.Dispose();
+    }
+
+    private async Task RunAircraftFlushLoopAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(interval);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await FlushAircraftUpdatesAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private Task FlushAircraftUpdatesAsync()
+    {
+        var batch = _aircraftUpdates.Drain();
+        return batch.Count == 0 ? Task.CompletedTask : BroadcastAsync(AircraftBatchEvent, batch, $"{batch.Count} aircraft");
     }
 
     private void OnMessageReceived(object? sender, NormalizedAviationMessage message)
@@ -103,7 +159,7 @@ public sealed class SignalRMessageBroadcaster(
 
     private void OnAircraftTrackUpdated(object? sender, AircraftTrackSnapshot track)
     {
-        _ = BroadcastAsync("aircraft.updated", track, track.AircraftIdentifier);
+        _aircraftUpdates.Add(track.AircraftIdentifier, track);
     }
 
     private void OnRemoteIdObservationReceived(object? sender, RemoteIdObservation observation)

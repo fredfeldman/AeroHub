@@ -8,7 +8,7 @@ AeroHub accepts decoded ASTM F3411-style Remote ID location reports as normalize
 - Source format: `application/x-ndjson; domain=remote-id`
 - Fixture: `fixtures/imports/remote-id/commercial-drone-sample.ndjson`
 - API trigger: `POST /api/imports/local-remote-id-json/start`
-- Tracks: `GET /api/aircraft` and the existing `aircraft.updated` / `aircraft.snapshot` events
+- Tracks: `GET /api/aircraft` and the `aircraft.batch` / `aircraft.snapshot` events
 - Message observations: `GET /api/remote-id/observations?limit=100` and the `remote-id.observation` / `remote-id.observation.snapshot` SignalR events
 
 The fixture is demonstration data, not a live receiver. Live tracking requires an external Remote ID receiver or feed adapter that supplies decoded location reports in this record shape.

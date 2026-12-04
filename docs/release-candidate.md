@@ -6,34 +6,27 @@ AeroHub currently targets a local dev-first deployment model:
 
 - backend: ASP.NET Core API in `src/backend/AeroHub.Api`
 - frontend: Vite React app in `src/frontend/AeroHub.Web`
-- runtime contract: API + SignalR hub on localhost, frontend served separately in development, packaged build served by backend in a future packaged deployment
+- runtime contract: API + SignalR hub on localhost, frontend served separately in development and by the backend (from `wwwroot`) in packaged builds
 
 This keeps the project easy to validate while still exposing a production-style runtime contract for release candidate testing.
 
 ## Packaging flow
 
-Use the following PowerShell flow from the repository root:
+From the repository root:
 
 ```powershell
-Set-Location d:\source\repos\AeroHub
-
-# 1. Build backend
- dotnet build .\src\backend\AeroHub.slnx --configuration Release --nologo
-
-# 2. Build frontend
- Set-Location .\src\frontend\AeroHub.Web
- npm install
- npm run build
-
-# 3. Copy the build output into a release folder
- Set-Location d:\source\repos\AeroHub
- New-Item -ItemType Directory -Force -Path .\release\aerohub-rc | Out-Null
- Copy-Item -Recurse -Force .\src\backend\AeroHub.Api\bin\Release\net8.0\* .\release\aerohub-rc\backend\
- Copy-Item -Recurse -Force .\src\frontend\AeroHub.Web\dist\* .\release\aerohub-rc\frontend\
- Copy-Item -Recurse -Force .\docs .\release\aerohub-rc\docs\
- Copy-Item -Recurse -Force .\fixtures .\release\aerohub-rc\fixtures\
- Copy-Item -Force .\README.md .\release\aerohub-rc\README.md
+.\scripts\package-release.ps1
 ```
+
+The script stops at the first failing step, because it checks every native command's exit code. It installs the frontend with `npm ci` and produces `release/aerohub-rc`:
+
+- `backend/`: `dotnet publish` output (framework-dependent, so it needs the .NET 8 runtime), with the React build in `backend/wwwroot` so the API serves the UI.
+- `fixtures/`: the aircraft registry database and sample imports. The backend finds them by walking up from its own folder.
+- `docs/` and `README.md`.
+
+Run it with `dotnet release\aerohub-rc\backend\AeroHub.Api.dll --urls http://localhost:5157`. The working directory doesn't matter: when it holds no `appsettings.json`, the API uses its own folder as the content root.
+
+For a self-contained Windows installer, use `.\scripts\package-installer.ps1` (see the README).
 
 ## Release-candidate checks
 

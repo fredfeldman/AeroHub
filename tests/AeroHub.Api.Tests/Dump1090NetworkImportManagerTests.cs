@@ -165,6 +165,52 @@ public class Dump1090NetworkImportManagerTests
         public IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks() => [];
     }
 
+    [Fact]
+    public async Task Repeated_quarantines_are_summarised_once_per_reason_and_rate_limited()
+    {
+        const string payload = """
+        {
+          "aircraft": [
+            { "hex": "a1b2c3", "lat": 44.8, "lon": -93.2, "seen_pos": 0 },
+            { "hex": "d4e5f6" },
+            { "hex": "abcdef" },
+            { "hex": "bad" }
+          ]
+        }
+        """;
+
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler(payload)),
+            new TestClock(),
+            new InMemoryAircraftTrackStore(new TestClock()),
+            new NullAircraftRegistryLookup());
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.1.10", 8080, "/data/aircraft.json", 1));
+
+        // Wait for at least two polls (three rejections each).
+        for (var i = 0; i < 150 && manager.GetStatus().RejectedRecords < 6; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await manager.DisconnectAsync();
+
+        var status = manager.GetStatus();
+        var diagnostics = manager.GetDiagnostics(50);
+
+        Assert.True(status.RejectedRecords >= 6, $"Expected two polls, saw {status.RejectedRecords} rejections.");
+        // The unchanged aircraft on the second poll is "no new data", not a rejection or warning.
+        Assert.Equal(1, status.AcceptedRecords);
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Code is "IMPORT_RECORD_ACCEPTED" or "IMPORT_OUT_OF_ORDER");
+
+        // The clock doesn't move, so each reason is reported once, as one summary.
+        var invalidPosition = Assert.Single(diagnostics, diagnostic => diagnostic.Code == "IMPORT_ADSB_INVALID_POSITION");
+        Assert.Contains("2 dump1090 aircraft", invalidPosition.Message);
+        Assert.Contains("D4E5F6", invalidPosition.Message);
+        Assert.Contains("ABCDEF", invalidPosition.Message);
+        Assert.Single(diagnostics, diagnostic => diagnostic.Code == "IMPORT_SCHEMA_MISMATCH");
+    }
+
     private sealed class TestClock : IClock
     {
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
