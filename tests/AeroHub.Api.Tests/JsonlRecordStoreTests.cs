@@ -43,6 +43,49 @@ public class JsonlRecordStoreTests
     }
 
     [Fact]
+    public void InMemoryTrackCache_keeps_persisted_tracks_visible_after_new_live_track_arrives()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var recordStore = new JsonlRecordStore(testDirectory.Path);
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(recordStore.SaveTrack(CreateTrack(now)));
+
+        var clock = new MutableClock(now.AddSeconds(1));
+        var trackStore = new InMemoryAircraftTrackStore(clock, recordStore);
+        var addedTrack = CreateTrack(now.AddSeconds(1)) with
+        {
+            AircraftIdentifier = "A4B5C6",
+            CorrelationGroupId = "adsc-A4B5C6"
+        };
+
+        Assert.True(trackStore.Upsert(addedTrack));
+
+        var currentTracks = trackStore.GetCurrentTracks();
+        Assert.Equal(2, currentTracks.Count);
+        Assert.Contains(currentTracks, track => track.AircraftIdentifier == "N123AB");
+        Assert.Contains(currentTracks, track => track.AircraftIdentifier == "A4B5C6");
+    }
+
+    [Fact]
+    public void TrackRetention_notifies_when_only_persisted_tracks_are_removed()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var recordStore = new JsonlRecordStore(testDirectory.Path);
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(recordStore.SaveTrack(CreateTrack(now.AddDays(-40))));
+
+        var trackStore = new InMemoryAircraftTrackStore(new MutableClock(now), recordStore);
+        var notifications = 0;
+        trackStore.TracksPruned += (_, _) => notifications++;
+
+        recordStore.ApplyRetention(new StorageRetentionPolicy(30, 30, 14), now);
+        trackStore.PruneOlderThan(now.AddDays(-30));
+
+        Assert.Equal(1, notifications);
+        Assert.Empty(trackStore.GetCurrentTracks());
+    }
+
+    [Fact]
     public void ApplyRetention_removes_expired_records()
     {
         using var testDirectory = new TemporaryDirectory();
@@ -83,6 +126,23 @@ public class JsonlRecordStoreTests
         Assert.Single(exported.GetRecentMessages(10));
         Assert.Single(exported.GetCurrentTracks(DateTimeOffset.UnixEpoch, TimeSpan.FromMinutes(15)));
         Assert.Single(exported.GetImportDiagnostics(10));
+    }
+
+    [Fact]
+    public void SaveRemoteIdObservation_deduplicates_and_reloads_recent_records()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var observation = CreateRemoteIdObservation("remote-observation-1", DateTimeOffset.UnixEpoch);
+        var store = new JsonlRecordStore(testDirectory.Path);
+
+        Assert.True(store.SaveRemoteIdObservation(observation));
+        Assert.False(store.SaveRemoteIdObservation(observation));
+
+        var reloaded = new JsonlRecordStore(testDirectory.Path);
+        var saved = Assert.Single(reloaded.GetRecentRemoteIdObservations(10));
+        Assert.Equal(observation.Id, saved.Id);
+        Assert.Equal("uas-1", saved.UasId);
+        Assert.Equal(1, reloaded.GetSnapshot(DateTimeOffset.UtcNow).RemoteIdObservationCount);
     }
 
     private static NormalizedAviationMessage CreateMessage(string id, DateTimeOffset receivedAtUtc)
@@ -142,6 +202,54 @@ public class JsonlRecordStoreTests
                 "fixtures/imports/satcom/test.ndjson:1"));
     }
 
+    private static RemoteIdObservation CreateRemoteIdObservation(string id, DateTimeOffset receivedAtUtc)
+    {
+        return new RemoteIdObservation(
+            Id: id,
+            UasId: "uas-1",
+            UasIdType: "Serial Number",
+            UaType: "Multirotor",
+            OperatorId: null,
+            OperatorIdType: null,
+            OperationType: null,
+            OperationTypeSource: null,
+            MessageType: "Basic ID",
+            BroadcastAtUtc: receivedAtUtc,
+            ReceivedAtUtc: receivedAtUtc,
+            Latitude: null,
+            Longitude: null,
+            AltitudeBarometricMeters: null,
+            AltitudeGeodeticMeters: null,
+            HeightAboveGroundMeters: null,
+            AltitudeReference: null,
+            GroundSpeedMetersPerSecond: null,
+            HeadingDegrees: null,
+            VerticalSpeedMetersPerSecond: null,
+            HorizontalAccuracyMeters: null,
+            VerticalAccuracyMeters: null,
+            SpeedAccuracyMetersPerSecond: null,
+            DirectionAccuracyDegrees: null,
+            OperatorLatitude: null,
+            OperatorLongitude: null,
+            AreaCount: null,
+            AreaRadiusMeters: null,
+            AreaCeilingMeters: null,
+            AreaFloorMeters: null,
+            SelfIdText: null,
+            AuthenticationStatus: null,
+            AuthenticationVerifiedBySource: null,
+            Radio: "ble",
+            Rssi: -70,
+            Channel: 37,
+            ReceiverId: "receiver-1",
+            SourceMac: "aa:bb:cc:dd:ee:ff",
+            ValidationStatus: "Valid",
+            ValidationWarnings: [],
+            RawPayload: "{}",
+            RawReference: $"test:{id}",
+            Provenance: new IngestionProvenance(IngestionPath.ImportedDecodedData, "test", "Remote ID test", "test", "json", "JsonlRecordStoreTests", "1", receivedAtUtc, receivedAtUtc, $"test:{id}"));
+    }
+
     private static ImportDiagnostic CreateDiagnostic(DateTimeOffset occurredAtUtc)
     {
         return new ImportDiagnostic(
@@ -171,5 +279,10 @@ public class JsonlRecordStoreTests
                 Directory.Delete(Path, recursive: true);
             }
         }
+    }
+
+    private sealed class MutableClock(DateTimeOffset utcNow) : AeroHub.Core.IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = utcNow;
     }
 }

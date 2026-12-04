@@ -231,6 +231,10 @@ public sealed class AircraftAlertMonitorTests : IDisposable
                 before = monitor.GetAlerts().Single(alert => alert.IsActive);
             }
 
+            // Shut down like the app does, saving queued tracks, so the restart below doesn't
+            // open aircraft-tracks.jsonl while the background writer still has it open.
+            tracks.Dispose();
+
             _clock.UtcNow += TimeSpan.FromMinutes(1);
             var reopened = new JsonlRecordStore(directory);
             using var restarted = new AircraftAlertMonitor(_clock, new InMemoryAircraftTrackStore(_clock, reopened), recordStore: reopened);

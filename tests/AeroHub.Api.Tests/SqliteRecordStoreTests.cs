@@ -140,6 +140,43 @@ public class SqliteRecordStoreTests
         Assert.Equal(1180.0, history[0].AltitudeMeters);
     }
 
+    [Fact]
+    public void RemoteIdObservations_persist_deduplicate_export_and_expire()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var dbPath = Path.Combine(testDirectory.Path, "aerohub.db");
+        var oldObservation = CreateRemoteIdObservation("remote-old", DateTimeOffset.UnixEpoch);
+        var newObservation = CreateRemoteIdObservation("remote-new", DateTimeOffset.UnixEpoch.AddDays(40));
+
+        using (var store = new SqliteRecordStore(dbPath))
+        {
+            Assert.True(store.SaveRemoteIdObservation(oldObservation));
+            Assert.False(store.SaveRemoteIdObservation(oldObservation));
+            Assert.True(store.SaveRemoteIdObservation(newObservation));
+        }
+
+        using (var reloaded = new SqliteRecordStore(dbPath))
+        {
+            var observationCache = new InMemoryRemoteIdObservationStore(reloaded);
+            var snapshotChanged = 0;
+            observationCache.SnapshotChanged += (_, _) => snapshotChanged++;
+            Assert.Equal(2, reloaded.GetSnapshot(DateTimeOffset.UtcNow).RemoteIdObservationCount);
+            var records = reloaded.GetRecentRemoteIdObservations(10);
+            Assert.Equal(new[] { "remote-new", "remote-old" }, records.Select(item => item.Id));
+
+            var retention = reloaded.ApplyRetention(new StorageRetentionPolicy(30, 30, 14), DateTimeOffset.UnixEpoch.AddDays(41));
+            observationCache.PruneOlderThan(DateTimeOffset.UnixEpoch.AddDays(11));
+            Assert.Equal(1, retention.RemoteIdObservationsRemoved);
+            Assert.Equal("remote-new", Assert.Single(reloaded.GetRecentRemoteIdObservations(10)).Id);
+            Assert.Equal("remote-new", Assert.Single(observationCache.GetRecent(10)).Id);
+            Assert.Equal(1, snapshotChanged);
+
+            var export = reloaded.ExportSnapshot("remote-id-test", DateTimeOffset.UnixEpoch.AddDays(41));
+            Assert.Equal(1, export.RemoteIdObservationsExported);
+            Assert.True(File.Exists(Path.Combine(export.ExportPath, "remote-id-observations.jsonl")));
+        }
+    }
+
     private static NormalizedAviationMessage CreateMessage(string id, DateTimeOffset receivedAtUtc)
     {
         return new NormalizedAviationMessage(
@@ -195,6 +232,54 @@ public class SqliteRecordStoreTests
                 updatedAtUtc,
                 updatedAtUtc,
                 "fixtures/imports/satcom/test.ndjson:1"));
+    }
+
+    private static RemoteIdObservation CreateRemoteIdObservation(string id, DateTimeOffset receivedAtUtc)
+    {
+        return new RemoteIdObservation(
+            Id: id,
+            UasId: "uas-1",
+            UasIdType: "Serial Number",
+            UaType: "Multirotor",
+            OperatorId: null,
+            OperatorIdType: null,
+            OperationType: null,
+            OperationTypeSource: null,
+            MessageType: "Basic ID",
+            BroadcastAtUtc: receivedAtUtc,
+            ReceivedAtUtc: receivedAtUtc,
+            Latitude: null,
+            Longitude: null,
+            AltitudeBarometricMeters: null,
+            AltitudeGeodeticMeters: null,
+            HeightAboveGroundMeters: null,
+            AltitudeReference: null,
+            GroundSpeedMetersPerSecond: null,
+            HeadingDegrees: null,
+            VerticalSpeedMetersPerSecond: null,
+            HorizontalAccuracyMeters: null,
+            VerticalAccuracyMeters: null,
+            SpeedAccuracyMetersPerSecond: null,
+            DirectionAccuracyDegrees: null,
+            OperatorLatitude: null,
+            OperatorLongitude: null,
+            AreaCount: null,
+            AreaRadiusMeters: null,
+            AreaCeilingMeters: null,
+            AreaFloorMeters: null,
+            SelfIdText: null,
+            AuthenticationStatus: null,
+            AuthenticationVerifiedBySource: null,
+            Radio: "ble",
+            Rssi: -70,
+            Channel: 37,
+            ReceiverId: "receiver-1",
+            SourceMac: "aa:bb:cc:dd:ee:ff",
+            ValidationStatus: "Valid",
+            ValidationWarnings: [],
+            RawPayload: "{}",
+            RawReference: $"test:{id}",
+            Provenance: new IngestionProvenance(IngestionPath.ImportedDecodedData, "test", "Remote ID test", "test", "json", "SqliteRecordStoreTests", "1", receivedAtUtc, receivedAtUtc, $"test:{id}"));
     }
 
     private sealed class TemporaryDirectory : IDisposable

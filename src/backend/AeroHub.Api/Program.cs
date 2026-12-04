@@ -45,7 +45,13 @@ builder.Services.AddSingleton<IAcarsMessageParser, AcarsMessageParser>();
 builder.Services.AddSingleton<IFixtureReplayService, FixtureReplayService>();
 builder.Services.AddSingleton<IAircraftTrackStore, InMemoryAircraftTrackStore>();
 builder.Services.AddSingleton<IAircraftAlertMonitor, AircraftAlertMonitor>();
-builder.Services.AddSingleton<IRemoteIdObservationStore, InMemoryRemoteIdObservationStore>();
+builder.Services.AddSingleton<IRemoteIdObservationStore>(serviceProvider =>
+    new InMemoryRemoteIdObservationStore(serviceProvider.GetRequiredService<IRecordStore>()));
+builder.Services.AddHttpClient("droneaware-remote-id-snapshot", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => DroneAwareLanHttpHandlerFactory.Create());
+builder.Services.AddHttpClient("droneaware-remote-id-events", client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => DroneAwareLanHttpHandlerFactory.Create());
+builder.Services.AddSingleton<IRemoteIdFeedManager, DroneAwareRemoteIdFeedManager>();
 builder.Services.AddSingleton<IAircraftRegistryLookup, AircraftRegistryLookup>();
 builder.Services.AddSingleton<ISondeTrackStore, InMemorySondeTrackStore>();
 builder.Services.AddSingleton<INavaidService, StaticNavaidService>();
@@ -110,6 +116,8 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "ndjson-import",
             "synthetic-rf-stream",
             "adsb-track-import",
+            "droneaware-remote-id-feed",
+            "remote-id-observation-persistence",
             "external-decoder-supervision",
             "wefax-synthetic-replay",
             "jsonl-record-store",
@@ -205,6 +213,25 @@ app.MapGet("/api/alerts", (IAircraftAlertMonitor alertMonitor) =>
 app.MapGet("/api/remote-id/observations", (IRemoteIdObservationStore observationStore, int limit = 100) =>
     observationStore.GetRecent(limit))
 .WithName("GetRemoteIdObservations")
+.WithOpenApi();
+
+app.MapGet("/api/remote-id/feed", (IRemoteIdFeedManager feedManager) => feedManager.GetStatus())
+.WithName("GetRemoteIdFeedStatus")
+.WithOpenApi();
+
+app.MapGet("/api/remote-id/feed/diagnostics", (IRemoteIdFeedManager feedManager, int limit = 50) => feedManager.GetDiagnostics(limit))
+.WithName("GetRemoteIdFeedDiagnostics")
+.WithOpenApi();
+
+// A bad address or path is an InvalidOperationException, which UseOperatorErrors returns as a 400.
+app.MapPost("/api/remote-id/feed/connect", async (RemoteIdFeedConnectRequest request, IRemoteIdFeedManager feedManager, CancellationToken cancellationToken) =>
+    await feedManager.ConnectAsync(request, cancellationToken))
+.WithName("ConnectRemoteIdFeed")
+.WithOpenApi();
+
+app.MapPost("/api/remote-id/feed/disconnect", async (IRemoteIdFeedManager feedManager, CancellationToken cancellationToken) =>
+    await feedManager.DisconnectAsync(cancellationToken))
+.WithName("DisconnectRemoteIdFeed")
 .WithOpenApi();
 
 app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, CancellationToken cancellationToken, int limit = 300) =>
@@ -390,8 +417,17 @@ app.MapGet("/api/storage", (IRecordStore recordStore, IClock clock) =>
 .WithName("GetStorageSnapshot")
 .WithOpenApi();
 
-app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IClock clock, int messageDays = 30, int trackDays = 30, int diagnosticDays = 14) =>
-    recordStore.ApplyRetention(new StorageRetentionPolicy(messageDays, trackDays, diagnosticDays), clock.UtcNow))
+app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IRemoteIdObservationStore observationStore, IAircraftTrackStore aircraftTrackStore, IClock clock, int messageDays = 30, int trackDays = 30, int diagnosticDays = 14) =>
+{
+    var now = clock.UtcNow;
+    var result = recordStore.ApplyRetention(new StorageRetentionPolicy(messageDays, trackDays, diagnosticDays), now);
+
+    // The same cutoff the store used, so the live lists drop what it just deleted.
+    var trackCutoff = StorageRules.RetentionCutoff(now, trackDays);
+    aircraftTrackStore.PruneOlderThan(trackCutoff);
+    observationStore.PruneOlderThan(trackCutoff);
+    return result;
+})
 .WithName("ApplyStorageRetention")
 .WithOpenApi();
 

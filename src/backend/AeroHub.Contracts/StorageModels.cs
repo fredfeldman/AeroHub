@@ -12,17 +12,20 @@ public sealed record StorageSnapshot(
     long ImportDiagnosticCount,
     long BytesUsed,
     DateTimeOffset CheckedAtUtc,
-    long PositionSampleCount = 0);
+    long PositionSampleCount = 0,
+    long RemoteIdObservationCount = 0);
 
 public sealed record StorageRetentionResult(
     int MessagesRemoved,
     int TracksRemoved,
     int DiagnosticsRemoved,
-    DateTimeOffset AppliedAtUtc);
+    DateTimeOffset AppliedAtUtc,
+    int RemoteIdObservationsRemoved = 0);
 
 public sealed record StorageExportResult(
     string ExportPath,
     int MessagesExported,
     int TracksExported,
     int DiagnosticsExported,
-    DateTimeOffset ExportedAtUtc);
+    DateTimeOffset ExportedAtUtc,
+    int RemoteIdObservationsExported = 0);

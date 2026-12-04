@@ -48,6 +48,10 @@ public interface IRecordStore
 
     IReadOnlyList<SondePositionSample> GetSondePositionHistory(string serial, int limit);
 
+    bool SaveRemoteIdObservation(RemoteIdObservation observation);
+
+    IReadOnlyList<RemoteIdObservation> GetRecentRemoteIdObservations(int limit);
+
     StorageSnapshot GetSnapshot(DateTimeOffset checkedAtUtc);
 
     StorageRetentionResult ApplyRetention(StorageRetentionPolicy policy, DateTimeOffset utcNow);

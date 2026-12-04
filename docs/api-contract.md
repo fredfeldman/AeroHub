@@ -27,7 +27,11 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `GET /api/aircraft/{aircraftIdentifier}/history?limit=300`: stored position history for one aircraft. Positions are saved in the background; the request waits up to 3 s for ones still queued, then returns what is already saved.
 - `GET /api/alerts`: emergency alerts, active ones first (newest first), then up to 20 recently cleared. An alert is raised when an aircraft track carries squawk 7500, 7600 or 7700, or an ADS-B `emergency` status of `general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed` or `reserved` (the status wins when both are present). For dump1090/readsb every aircraft entry counts, including ones with no usable position; reports older than the stale-track timeout (an imported recording, say) never raise an alert. It is cleared when the aircraft reports a normal squawk or status (`clearedReason: "reported-normal"`), when it reports a different emergency (`"superseded"`, and a new alert is raised), or when it hasn't been heard for the stale-track timeout (`"not-heard"`). Updates that carry neither field, such as ACARS positions, leave an alert as it is, and the aircraft's track keeps the last reported `squawk` and `emergency` (unless the track had gone stale). A dump1090/readsb squawk change updates the track even when its position hasn't moved on. Alert ids are unique across backend restarts. Active and recently cleared alerts are saved in the record store (`aircraft_alerts` in SQLite, `aircraft-alerts.jsonl` for JSONL), so after a restart an ongoing emergency keeps its `id` and `raisedAtUtc`; a saved alert whose aircraft hasn't been heard within the stale-track timeout is cleared as `not-heard` at startup. A reconnecting client requests `GetAlerts` before its other snapshots. Tracks carry `squawk` (four octal digits) and `emergency` when the source reports them: dump1090/readsb JSON and ADS-B NDJSON imports. `statusHeardAtUtc` is set when the squawk/emergency was heard later than the track's position (`updatedAtUtc`); it is saved with the track, so after a restart an older report still can't bring back a previous squawk.
 - `GET /api/aircraft/{aircraftIdentifier}/photo`: Planespotters photo lookup; 404 unless the identifier is a six-digit ICAO hex address.
-- `GET /api/remote-id/observations?limit=100`: recent decoded Remote ID observations (bounded in-memory window).
+- `GET /api/remote-id/observations?limit=100`: recent decoded Remote ID observations (the newest 1,000 are saved in the record store).
+- `GET /api/remote-id/feed`: DroneAware local-feed connection state and counters.
+- `GET /api/remote-id/feed/diagnostics?limit=50`: feed connection and record-validation diagnostics.
+- `POST /api/remote-id/feed/connect`: connect to a DroneAware local Web UI (body `{ baseUrl, snapshotPath, eventsPath }`; the address must be on the local network). A refused address returns 400.
+- `POST /api/remote-id/feed/disconnect`: stop the feed and turn off auto-connect.
 - `GET /api/sondes`: current radiosonde tracks.
 - `GET /api/sondes/{serial}/history?limit=300`: stored position history for one sonde.
 - `GET /api/navaids`: navigation aids for the map.
@@ -73,7 +77,7 @@ Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 
 ### Storage
 
 - `GET /api/storage`
-- `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`)
+- `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`). This manual run also drops expired aircraft tracks and Remote ID observations from the live lists, and sends fresh `aircraft.snapshot` and `remote-id.observation.snapshot` events.
 - `POST /api/storage/export?exportName=manual-snapshot` (written to a staging folder and swapped in, so a failed export keeps the previous one of that name; ingestion keeps running while it exports; it waits up to 30 s for queued track saves first)
 
 ### Planned, not implemented
@@ -93,6 +97,8 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 | `GetStreamMetrics()` | `stream.metrics` |
 | `GetAircraftTracks()` | `aircraft.snapshot` |
 | `GetRemoteIdObservations(limit = 100)` | `remote-id.observation.snapshot` |
+| `GetRemoteIdFeedStatus()` | `remote-id.feed.snapshot` |
+| `GetRemoteIdFeedDiagnostics(limit = 50)` | `remote-id.feed.diagnostic.snapshot` |
 | `GetSondeTracks()` | `sonde.snapshot` |
 | `GetExternalDecoderProcesses()` | `external.snapshot` |
 | `GetExternalDecoderDiagnostics(limit = 50)` | `external.diagnostic.snapshot` |
@@ -111,6 +117,8 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 - `message.received`: one normalized aviation message. Messages, `import.diagnostic` and `remote-id.observation` events are sent on the same 250 ms tick as `aircraft.batch`, only the newest 25, 25 and 100 per tick respectively, so a bulk import can't flood the connection; the full set stays available over HTTP.
 - `aircraft.batch`: an array of aircraft track snapshots. Track updates are coalesced per aircraft and flushed every 250 ms (`SignalR:AircraftBatchIntervalMilliseconds`, 50 to 5000), so each batch carries the latest track for every aircraft that changed since the previous one. Clients merge it into their track list by `aircraftIdentifier`. This replaced the per-update `aircraft.updated` event.
 - `remote-id.observation`: one decoded Remote ID observation.
+- `remote-id.observation.snapshot`, `aircraft.snapshot`: also broadcast to everyone when retention removes observations or tracks, so clients replace their lists.
+- `remote-id.feed.updated`, `remote-id.feed.diagnostic`: DroneAware feed state and diagnostics.
 - `sonde.updated`: one radiosonde track changed. Sent on the 250 ms tick with only the latest telemetry per sonde, so a large radiosonde import does not flood clients.
 - `import.updated`, `import.diagnostic`: import state and diagnostics.
 - `dump1090.updated`, `dump1090.diagnostic`: dump1090 connection state and diagnostics. Quarantined aircraft are summarised as one diagnostic per reason, at most once a minute; positions that haven't changed are not reported.

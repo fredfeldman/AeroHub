@@ -185,13 +185,15 @@ The **Start ADS-B Import** control in Imports loads the included readsb-style sa
 The Commercial Drone Tracking panel separates individual decoded Remote ID messages from the latest merged drone track.
 
 - Select **Import Remote ID Sample** to load the bundled demonstration fixture.
-- Review active tracks and recent messages. Basic ID, Location/Vector, and other message types can arrive independently; a valid observation can exist without a position.
+- Review active tracks and recent messages. Basic ID, Location/Vector, and other message types can arrive independently. A valid report may lack its own UAS ID or position; it remains an observation but does not create a track until a positioned report has an available UAS identity.
 - The observation display can show UAS identity/type, operator ID, message family, coordinates, altitude references, speed/direction/vertical speed, accuracy, System area values, Self-ID, source-reported authentication, validation warnings, radio/channel/RSSI, receiver, and receive time when the input supplied those fields.
 - Geodetic altitude, barometric altitude, and height above ground are separate values in meters. Do not interpret an absent altitude reference as a known datum.
 - `UAS ID`, serial/session identity, operator ID, and observed radio MAC are distinct. An observed MAC is not used as the durable UAS identity.
 - An operation is classified as commercial only when the input explicitly supplies that operation type. AeroHub does not infer commercial use from serial, operator ID, UA type, or aircraft presence.
 
-Remote ID tracks also appear on the shared map when the message contains coordinates. The sample fixture is not a radio receiver. Live Remote ID tracking requires a separate receiver or service to provide decoded records in AeroHub's supported format. Recent Remote ID message observations are currently held in a bounded in-memory window of up to 1,000 entries and are lost when the backend restarts; they are not included in the persistent storage export.
+Remote ID tracks also appear on the shared map when the message contains coordinates. The sample fixture is not a radio receiver. For live decoded reports from a DroneAware Node, open **DroneAware Receiver Feed**, enter the node's base URL (for example `http://droneaware-node:5000`), keep `/api/detections` and `/events` as the endpoint paths, then select **Connect**. AeroHub loads the current snapshot before consuming its SSE stream. Connection failures are shown as Degraded with diagnostics; reconnection uses backoff and reloads a snapshot before resuming SSE. **Disconnect** stops the feed and disables auto-connect.
+
+The DroneAware local Web UI is an unauthenticated LAN service. Connect only to a trusted receiver network, and do not expose AeroHub's feed-control API to untrusted clients. AeroHub restricts outbound feed sockets to private LAN addresses after DNS resolution; public, loopback, and link-local targets are rejected. AeroHub consumes decoded HTTP/SSE output; this adapter does not receive BLE or Wi-Fi RF directly. Recent Remote ID observations are persisted in the main store, bounded to 1,000 records, included in exports, counted in storage, and removed under track retention.
 
 For field definitions and validation behavior, see [docs/commercial-drone-tracking.md](docs/commercial-drone-tracking.md). The user-facing sample import ID is `local-remote-id-json`.
 
@@ -254,7 +256,7 @@ The Aircraft panel includes **Refresh Storage**, **Export Snapshot**, and **Appl
 - **Export Snapshot** writes the current supported persistent records to an export folder and reports exported messages, tracks, and diagnostics.
 - **Apply Retention** asks for confirmation because it permanently removes expired records. The current UI action uses the API defaults: messages older than 30 days, tracks older than 30 days, and diagnostics older than 14 days.
 
-The persistent record store uses SQLite at `aerohub.db` in the AeroHub data directory. Retention also runs automatically at startup and every 6 hours with the same defaults, and the database file then gives the freed space back to the disk (a database created by an older AeroHub is compacted once, the first time at least a quarter of it is free); adjust or disable it under `Storage:Retention` (`MessageDays`, `TrackDays`, `DiagnosticDays`, `IntervalHours`, `Enabled`). Settings are stored separately as JSON. Aircraft position history is bounded per aircraft. Remote ID observations are currently an in-memory-only feature and are not part of persistent record counts or snapshot exports. Review the export and retention result messages before relying on a data archive.
+The persistent record store uses SQLite at `aerohub.db` in the AeroHub data directory. Retention also runs automatically at startup and every 6 hours with the same defaults, and the database file then gives the freed space back to the disk (a database created by an older AeroHub is compacted once, the first time at least a quarter of it is free); adjust or disable it under `Storage:Retention` (`MessageDays`, `TrackDays`, `DiagnosticDays`, `IntervalHours`, `Enabled`). Settings are stored separately as JSON. Aircraft position history is bounded per aircraft. Remote ID observations are persisted with a 1,000-record cap, included in storage counts and snapshot exports, and removed using the aircraft-track retention window. Review the export and retention result messages before relying on a data archive.
 
 ## 16. API and Live Updates
 
@@ -269,7 +271,11 @@ The local API uses `http://localhost:5157` for the packaged app and the document
 | `GET /api/imports/diagnostics?limit=50` | Recent import diagnostics. |
 | `GET /api/aircraft` | Current non-stale aircraft tracks. |
 | `GET /api/aircraft/{id}/history?limit=300` | Position history for a track. URL-encode identifiers containing special characters. |
-| `GET /api/remote-id/observations?limit=100` | Recent decoded Remote ID observations; in-memory window. |
+| `GET /api/remote-id/observations?limit=100` | Recent persisted Remote ID observations (maximum retained window: 1,000). |
+| `GET /api/remote-id/feed` | DroneAware receiver-feed connection state and counters. |
+| `GET /api/remote-id/feed/diagnostics?limit=50` | Recent DroneAware feed diagnostics. |
+| `POST /api/remote-id/feed/connect` | Connect to a DroneAware local Web UI; body includes `baseUrl`, optional `snapshotPath`, and optional `eventsPath`. |
+| `POST /api/remote-id/feed/disconnect` | Disconnect and disable feed auto-connect. |
 | `GET /api/sondes` | Current radiosonde tracks. |
 | `GET /api/navaids?maxDistanceMiles=200` | Navigation-aid catalog entries. |
 | `GET /api/storage` | Storage counts and bytes used. |

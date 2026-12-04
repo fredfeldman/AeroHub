@@ -29,39 +29,59 @@ public sealed class RemoteIdImportMapper(
 
     private ImportOutcome Map(RemoteIdDroneImportRecord? record, ImportRecordContext context)
     {
-        var uasId = string.IsNullOrWhiteSpace(record?.UasId) ? record?.SerialNumber : record.UasId;
-
-        if (record is null || string.IsNullOrWhiteSpace(uasId))
+        if (record is null)
         {
-            return ImportOutcome.Reject("IMPORT_SCHEMA_MISMATCH", "Remote ID record is missing a UAS ID and was quarantined.");
+            return ImportOutcome.Reject("IMPORT_SCHEMA_MISMATCH", "Remote ID record could not be parsed and was quarantined.");
         }
 
-        uasId = uasId.Trim();
-        var messageType = string.IsNullOrWhiteSpace(record.MessageType) ? "Unknown" : record.MessageType.Trim();
-        var observationId = string.IsNullOrWhiteSpace(record.ObservationId) ? null : record.ObservationId.Trim();
+        var uasId = string.IsNullOrWhiteSpace(record.UasId) ? record.SerialNumber : record.UasId;
 
-        if (observationId is not null && !_seenObservationIds.Add(observationId))
+        // A Location/Vector message can arrive before the drone's Basic ID, so a record with a
+        // message type is kept even without a UAS identity; one with neither says nothing.
+        if (string.IsNullOrWhiteSpace(uasId) && string.IsNullOrWhiteSpace(record.MessageType))
         {
-            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Remote ID observation {observationId} for {uasId} duplicated an earlier record in the same import run and was quarantined.");
+            return ImportOutcome.Reject("IMPORT_SCHEMA_MISMATCH", "Remote ID record has neither a UAS identity nor a message type and was quarantined.");
+        }
+
+        uasId = string.IsNullOrWhiteSpace(uasId) ? null : uasId.Trim();
+        var uasLabel = uasId ?? "unknown UAS";
+        var messageType = string.IsNullOrWhiteSpace(record.MessageType) ? "Unknown" : record.MessageType.Trim();
+
+        // A source's own observation id is scoped by its receiver, so the same file uploaded
+        // again is recognised. Without one, the line number and this run's id name it, so line 1
+        // of today's upload stays apart from line 1 of yesterday's.
+        var sourceObservationId = string.IsNullOrWhiteSpace(record.ObservationId) ? null : record.ObservationId.Trim();
+        var observationId = sourceObservationId is null
+            ? $"{_runId}-{context.LineNumber.ToString(CultureInfo.InvariantCulture)}"
+            : $"{record.ReceiverId ?? record.SourceApp ?? context.ImportId}:{sourceObservationId}";
+
+        if (!_seenObservationIds.Add(observationId))
+        {
+            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Remote ID observation {observationId} duplicated an earlier record in the same import run and was quarantined.");
         }
 
         var hasPosition = record.Latitude.HasValue || record.Longitude.HasValue;
-
-        if (hasPosition && record.SeenSeconds is > 120)
-        {
-            return ImportOutcome.Reject("IMPORT_REMOTE_ID_STALE", $"Remote ID observation for {uasId} is stale and was quarantined.");
-        }
-
-        if (hasPosition && !ImportRules.IsValidCoordinate(record.Latitude, record.Longitude))
-        {
-            return ImportOutcome.Reject("IMPORT_REMOTE_ID_INVALID_POSITION", $"Remote ID observation for {uasId} has invalid coordinates and was quarantined.");
-        }
-
         var receivedAtUtc = clock.UtcNow;
 
         if (ImportRules.IsTooFarInFuture(record.OriginalTimestampUtc, receivedAtUtc))
         {
-            return ImportRules.RejectFutureTimestamp($"Remote ID observation for {uasId}", record.OriginalTimestampUtc);
+            return ImportRules.RejectFutureTimestamp($"Remote ID observation for {uasLabel}", record.OriginalTimestampUtc);
+        }
+
+        var timestampAge = record.OriginalTimestampUtc is { } originalTimestampUtc
+            ? receivedAtUtc - originalTimestampUtc
+            : (TimeSpan?)null;
+
+        if (record.SeenSeconds is < 0 or > 120
+            || timestampAge > TimeSpan.FromSeconds(120)
+            || timestampAge < TimeSpan.FromSeconds(-30))
+        {
+            return ImportOutcome.Reject("IMPORT_REMOTE_ID_STALE", $"Remote ID observation for {uasLabel} is stale or has an invalid clock age and was quarantined.");
+        }
+
+        if (hasPosition && !ImportRules.IsValidCoordinate(record.Latitude, record.Longitude))
+        {
+            return ImportOutcome.Reject("IMPORT_REMOTE_ID_INVALID_POSITION", $"Remote ID observation for {uasLabel} has invalid coordinates and was quarantined.");
         }
 
         var updatedAtUtc = record.OriginalTimestampUtc?.ToUniversalTime()
@@ -80,11 +100,21 @@ public sealed class RemoteIdImportMapper(
             receivedAtUtc,
             context.RawReference);
 
-        remoteIdObservationStore?.Add(CreateObservation(record, context, uasId, observationId, messageType, operationType, receivedAtUtc, provenance, _runId));
+        var observation = CreateObservation(record, context, uasId, $"{context.ImportId}:{observationId}", messageType, operationType, receivedAtUtc, provenance);
+
+        if (remoteIdObservationStore is not null && !remoteIdObservationStore.Add(observation))
+        {
+            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Remote ID observation {observationId} was already retained and was not added again.");
+        }
 
         if (!hasPosition)
         {
-            return ImportOutcome.Accept($"Retained Remote ID {messageType} observation for {uasId}; no position was supplied.");
+            return ImportOutcome.Accept($"Retained Remote ID {messageType} observation for {uasLabel}; no position was supplied.");
+        }
+
+        if (uasId is null)
+        {
+            return ImportOutcome.Accept($"Retained uncorrelated Remote ID {messageType} position observation.");
         }
 
         var track = CreateTrack(record, context, uasId, serialNumber, messageType, operationType, updatedAtUtc, provenance);
@@ -97,14 +127,13 @@ public sealed class RemoteIdImportMapper(
     private static RemoteIdObservation CreateObservation(
         RemoteIdDroneImportRecord record,
         ImportRecordContext context,
-        string uasId,
-        string? observationId,
+        string? uasId,
+        string observationId,
         string messageType,
         string? operationType,
         DateTimeOffset receivedAtUtc,
-        IngestionProvenance provenance,
-        string runId) => new(
-            $"{context.ImportId}:{observationId ?? $"{runId}-{context.LineNumber.ToString(CultureInfo.InvariantCulture)}"}",
+        IngestionProvenance provenance) => new(
+            observationId,
             uasId,
             record.UasIdType,
             record.UaType,

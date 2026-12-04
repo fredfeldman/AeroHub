@@ -6,6 +6,7 @@ import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardwa
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
+import { sortRemoteIdFeedDiagnostics } from '../features/drones/sorting.ts'
 import type {
   AircraftAlert,
   AircraftTrack,
@@ -24,6 +25,8 @@ import type {
   Navaid,
   NormalizedAviationMessage,
   OperatorDiagnostics,
+  RemoteIdFeedDiagnostic,
+  RemoteIdFeedStatus,
   RemoteIdObservation,
   RuntimeSource,
   SondeTrack,
@@ -47,7 +50,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
   const before = new Map<Store<unknown>, unknown>()
   const liveStores = [
     live.operatorDiagnostics, live.catalog, live.importDiagnostics, live.messages, live.streamMetrics,
-    live.aircraftTracks, live.remoteIdObservations, live.externalProcesses, live.externalDiagnostics,
+    live.aircraftTracks, live.remoteIdObservations, live.remoteIdFeedStatus, live.remoteIdFeedDiagnostics, live.externalProcesses, live.externalDiagnostics,
     live.wefaxState, live.storageSnapshot, live.hardwareSources, live.hardwareDiagnostics,
     live.dump1090Status, live.dump1090Diagnostics, live.sondeTracks, live.navaids, live.feeders,
     live.feederDiagnostics, live.decoderSettings,
@@ -67,7 +70,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
 
   const same = <T,>(value: T) => value
 
-  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings, alerts] = await Promise.all([
+  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, remoteIdFeed, remoteIdFeedDiagnostics, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings, alerts] = await Promise.all([
     requireJson<HealthStatus>('/api/health', signal),
     getJson<OperatorDiagnostics>('/api/diagnostics/operator', signal),
     getJson<RuntimeSource[]>('/api/sources', signal),
@@ -78,6 +81,8 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
     getJson<StreamMetrics>('/api/streams/synthetic/metrics', signal),
     getJson<AircraftTrack[]>('/api/aircraft', signal),
     getJson<RemoteIdObservation[]>('/api/remote-id/observations?limit=100', signal),
+    getJson<RemoteIdFeedStatus>('/api/remote-id/feed', signal),
+    getJson<RemoteIdFeedDiagnostic[]>('/api/remote-id/feed/diagnostics', signal),
     getJson<ExternalDecoderProcess[]>('/api/external-decoders', signal),
     getJson<ExternalDecoderDiagnostic[]>('/api/external-decoders/diagnostics', signal),
     getJson<WefaxDecoderState>('/api/wefax/state', signal),
@@ -104,6 +109,8 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
   apply(live.streamMetrics, streamMetrics, same)
   apply(live.aircraftTracks, aircraft, sortAircraftTracks)
   apply(live.remoteIdObservations, remoteIdObservations, sortRemoteIdObservations)
+  apply(live.remoteIdFeedStatus, remoteIdFeed, same)
+  apply(live.remoteIdFeedDiagnostics, remoteIdFeedDiagnostics, sortRemoteIdFeedDiagnostics)
   apply(live.externalProcesses, external, sortExternalProcesses)
   apply(live.externalDiagnostics, externalDiagnostics, sortExternalDiagnostics)
   apply(live.wefaxState, wefax, same)

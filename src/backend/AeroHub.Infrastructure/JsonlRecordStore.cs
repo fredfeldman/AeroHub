@@ -8,6 +8,7 @@ namespace AeroHub.Infrastructure;
 public sealed class JsonlRecordStore : IRecordStore
 {
     private const int MaximumPositionSamplesPerAircraft = 500;
+    private const int MaximumRemoteIdObservations = 1000;
     private readonly object _gate = new();
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly string _rootPath;
@@ -18,12 +19,15 @@ public sealed class JsonlRecordStore : IRecordStore
     private readonly string _sondeTrackPath;
     private readonly string _sondePositionPath;
     private readonly string _alertPath;
+    private readonly string _remoteIdObservationPath;
     private readonly List<NormalizedAviationMessage> _messages = [];
     private readonly Dictionary<string, AircraftTrackSnapshot> _tracks = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ImportDiagnostic> _diagnostics = [];
     private readonly Dictionary<string, List<AircraftPositionSample>> _positions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SondeTelemetrySnapshot> _sondeTracks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<SondePositionSample>> _sondePositions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<RemoteIdObservation> _remoteIdObservations = [];
+    private readonly HashSet<string> _remoteIdObservationIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _messageIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<AircraftAlert> _alerts = [];
 
@@ -42,6 +46,7 @@ public sealed class JsonlRecordStore : IRecordStore
         _sondeTrackPath = Path.Combine(_rootPath, "sonde-tracks.jsonl");
         _sondePositionPath = Path.Combine(_rootPath, "sonde-positions.jsonl");
         _alertPath = Path.Combine(_rootPath, "aircraft-alerts.jsonl");
+        _remoteIdObservationPath = Path.Combine(_rootPath, "remote-id-observations.jsonl");
         _jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         _jsonOptions.Converters.Add(new JsonStringEnumConverter());
         Directory.CreateDirectory(_rootPath);
@@ -257,6 +262,47 @@ public sealed class JsonlRecordStore : IRecordStore
         }
     }
 
+    public bool SaveRemoteIdObservation(RemoteIdObservation observation)
+    {
+        lock (_gate)
+        {
+            if (!_remoteIdObservationIds.Add(observation.Id))
+            {
+                return false;
+            }
+
+            _remoteIdObservations.Add(observation);
+            _remoteIdObservations.Sort(CompareRemoteIdObservations);
+            if (_remoteIdObservations.Count > MaximumRemoteIdObservations)
+            {
+                var removeCount = _remoteIdObservations.Count - MaximumRemoteIdObservations;
+                foreach (var expired in _remoteIdObservations.Take(removeCount))
+                {
+                    _remoteIdObservationIds.Remove(expired.Id);
+                }
+
+                _remoteIdObservations.RemoveRange(0, removeCount);
+            }
+
+            RewriteRecords(_remoteIdObservationPath, _remoteIdObservations);
+            return true;
+        }
+    }
+
+    public IReadOnlyList<RemoteIdObservation> GetRecentRemoteIdObservations(int limit)
+    {
+        var boundedLimit = Math.Clamp(limit, 1, MaximumRemoteIdObservations);
+
+        lock (_gate)
+        {
+            return _remoteIdObservations
+                .OrderByDescending(observation => observation.ReceivedAtUtc)
+                .ThenByDescending(observation => observation.Id, StringComparer.Ordinal)
+                .Take(boundedLimit)
+                .ToArray();
+        }
+    }
+
     public StorageSnapshot GetSnapshot(DateTimeOffset checkedAtUtc)
     {
         lock (_gate)
@@ -268,7 +314,8 @@ public sealed class JsonlRecordStore : IRecordStore
                 _diagnostics.Count,
                 GetBytesUsed(),
                 checkedAtUtc,
-                _positions.Values.Sum(samples => samples.Count));
+                _positions.Values.Sum(samples => samples.Count),
+                _remoteIdObservations.Count);
         }
     }
 
@@ -282,6 +329,7 @@ public sealed class JsonlRecordStore : IRecordStore
             var beforeMessages = _messages.Count;
             var beforeTracks = _tracks.Count;
             var beforeDiagnostics = _diagnostics.Count;
+            var beforeRemoteIdObservations = _remoteIdObservations.Count;
 
             _messages.RemoveAll(message => message.ReceivedAtUtc < messageCutoff);
             _messageIds.Clear();
@@ -297,6 +345,12 @@ public sealed class JsonlRecordStore : IRecordStore
             }
 
             _diagnostics.RemoveAll(diagnostic => diagnostic.OccurredAtUtc < diagnosticCutoff);
+            _remoteIdObservations.RemoveAll(observation => observation.ReceivedAtUtc < trackCutoff);
+            _remoteIdObservationIds.Clear();
+            foreach (var observation in _remoteIdObservations)
+            {
+                _remoteIdObservationIds.Add(observation.Id);
+            }
 
             foreach (var aircraftIdentifier in _positions.Keys.ToArray())
             {
@@ -331,12 +385,14 @@ public sealed class JsonlRecordStore : IRecordStore
             RewriteRecords(_positionPath, _positions.Values.SelectMany(samples => samples));
             RewriteRecords(_sondeTrackPath, _sondeTracks.Values.OrderBy(track => track.Serial));
             RewriteRecords(_sondePositionPath, _sondePositions.Values.SelectMany(samples => samples));
+            RewriteRecords(_remoteIdObservationPath, _remoteIdObservations);
 
             return new StorageRetentionResult(
                 beforeMessages - _messages.Count,
                 beforeTracks - _tracks.Count,
                 beforeDiagnostics - _diagnostics.Count,
-                utcNow);
+                utcNow,
+                beforeRemoteIdObservations - _remoteIdObservations.Count);
         }
     }
 
@@ -352,8 +408,9 @@ public sealed class JsonlRecordStore : IRecordStore
             RewriteRecords(Path.Combine(exportPath, "aircraft-positions.jsonl"), _positions.Values.SelectMany(samples => samples));
             RewriteRecords(Path.Combine(exportPath, "sonde-tracks.jsonl"), _sondeTracks.Values.OrderBy(track => track.Serial));
             RewriteRecords(Path.Combine(exportPath, "sonde-positions.jsonl"), _sondePositions.Values.SelectMany(samples => samples));
+            RewriteRecords(Path.Combine(exportPath, "remote-id-observations.jsonl"), _remoteIdObservations);
 
-            return new StorageExportResult(exportPath, _messages.Count, _tracks.Count, _diagnostics.Count, exportedAtUtc);
+            return new StorageExportResult(exportPath, _messages.Count, _tracks.Count, _diagnostics.Count, exportedAtUtc, _remoteIdObservations.Count);
         }
     }
 
@@ -394,6 +451,25 @@ public sealed class JsonlRecordStore : IRecordStore
                 samples.RemoveAt(0);
             }
         });
+        LoadRecords(_remoteIdObservationPath, _remoteIdObservations, observation => _remoteIdObservationIds.Add(observation.Id));
+        _remoteIdObservations.Sort(CompareRemoteIdObservations);
+        if (_remoteIdObservations.Count > MaximumRemoteIdObservations)
+        {
+            _remoteIdObservations.RemoveRange(0, _remoteIdObservations.Count - MaximumRemoteIdObservations);
+            _remoteIdObservationIds.Clear();
+            foreach (var observation in _remoteIdObservations)
+            {
+                _remoteIdObservationIds.Add(observation.Id);
+            }
+
+            RewriteRecords(_remoteIdObservationPath, _remoteIdObservations);
+        }
+    }
+
+    private static int CompareRemoteIdObservations(RemoteIdObservation left, RemoteIdObservation right)
+    {
+        var timestampOrder = left.ReceivedAtUtc.CompareTo(right.ReceivedAtUtc);
+        return timestampOrder != 0 ? timestampOrder : StringComparer.Ordinal.Compare(left.Id, right.Id);
     }
 
     private void LoadRecords<T>(string path, List<T>? target, Action<T>? onRecord = null)

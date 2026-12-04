@@ -5,6 +5,7 @@ import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardwa
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
+import { sortRemoteIdFeedDiagnostics } from '../features/drones/sorting.ts'
 import { applyAlert, describeAlertAircraft, newlyActiveAlerts, sortAlerts } from '../features/alerts/alerts.ts'
 import { notifyAlertRaised } from '../features/alerts/notifications.ts'
 import { soundAlertRaised } from '../features/alerts/sound.ts'
@@ -22,6 +23,8 @@ import type {
   ImportDiagnostic,
   ImportState,
   NormalizedAviationMessage,
+  RemoteIdFeedDiagnostic,
+  RemoteIdFeedStatus,
   RemoteIdObservation,
   SondeTrack,
   SpectrumFrame,
@@ -73,6 +76,12 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<RemoteIdObservation[]>('remote-id.observation.snapshot', (snapshot) => stores.remoteIdObservations.set(sortRemoteIdObservations(snapshot)))
   handle<RemoteIdObservation>('remote-id.observation', (observation) =>
     stores.remoteIdObservations.set((current) => upsertBy(current, observation, byId, sortRemoteIdObservations, RECENT_REMOTE_ID_OBSERVATIONS)))
+
+  handle<RemoteIdFeedStatus>('remote-id.feed.snapshot', (snapshot) => stores.remoteIdFeedStatus.set(snapshot))
+  handle<RemoteIdFeedStatus>('remote-id.feed.updated', (snapshot) => stores.remoteIdFeedStatus.set(snapshot))
+  handle<RemoteIdFeedDiagnostic[]>('remote-id.feed.diagnostic.snapshot', (snapshot) => stores.remoteIdFeedDiagnostics.set(sortRemoteIdFeedDiagnostics(snapshot)))
+  handle<RemoteIdFeedDiagnostic>('remote-id.feed.diagnostic', (diagnostic) =>
+    stores.remoteIdFeedDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortRemoteIdFeedDiagnostics, RECENT_DIAGNOSTICS)))
 
   handle<SondeTrack[]>('sonde.snapshot', (snapshot) => stores.sondeTracks.set(sortSondeTracks(snapshot)))
   handle<SondeTrack>('sonde.updated', (track) => stores.sondeTracks.set((current) => upsertBy(current, track, (item) => item.serial, sortSondeTracks)))
@@ -158,6 +167,8 @@ export const SNAPSHOT_REQUESTS: ReadonlyArray<readonly [method: string, ...args:
   ['GetRecentImportDiagnostics', 50],
   ['GetStreamMetrics'],
   ['GetRemoteIdObservations', 100],
+  ['GetRemoteIdFeedStatus'],
+  ['GetRemoteIdFeedDiagnostics', 50],
   ['GetSondeTracks'],
   ['GetExternalDecoderProcesses'],
   ['GetExternalDecoderDiagnostics', 50],

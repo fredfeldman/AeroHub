@@ -128,6 +128,16 @@ describe('registerHubHandlers', () => {
     expect((stores.wefaxLines.get()[0] as unknown as { lineNumber: number }).lineNumber).toBe(10)
   })
 
+  it('stores DroneAware feed state and keeps feed diagnostics newest first', () => {
+    const { stores, emit } = setup()
+    emit('remote-id.feed.updated', { id: 'droneaware', state: 'Online', snapshotPath: '/api/detections', eventsPath: '/events', acceptedObservations: 3, rejectedObservations: 1 })
+    emit('remote-id.feed.diagnostic', { id: 'd1', occurredAtUtc: '2026-12-04T12:00:00Z', severity: 'Warning', code: 'REMOTE_ID_INVALID_POSITION', message: 'bad' })
+    emit('remote-id.feed.diagnostic', { id: 'd2', occurredAtUtc: '2026-12-04T12:00:05Z', severity: 'Info', code: 'REMOTE_ID_FEED_CONNECTED', message: 'ok' })
+
+    expect(stores.remoteIdFeedStatus.get()?.acceptedObservations).toBe(3)
+    expect(stores.remoteIdFeedDiagnostics.get().map((item) => item.id)).toEqual(['d2', 'd1'])
+  })
+
   it('pushes spectrum frames to the RF stream, not a React store', () => {
     const { stores, emit } = setup()
     const frame = { bins: [1, 2, 3] }

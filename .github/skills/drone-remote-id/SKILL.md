@@ -16,15 +16,14 @@ Keep the processing boundary explicit:
 
 `RF or network input -> transport/frame decode -> Remote ID message validation -> normalized report -> UAS track`
 
-AeroHub currently accepts decoded NDJSON reports through
-`RemoteIdDroneImportRecord` and `local-remote-id-json`, retains individual
-`RemoteIdObservation` records, and projects position-bearing reports into the
+AeroHub accepts decoded NDJSON reports through `RemoteIdDroneImportRecord` and
+`local-remote-id-json`, and can connect to a DroneAware Node local Web UI using its
+snapshot endpoint plus SSE event stream. It retains individual
+`RemoteIdObservation` records and projects correlated position reports into the
 shared aircraft track store. Recent observations are available at
-`GET /api/remote-id/observations` and via SignalR observation events. The bounded
-observation window is in memory and holds at most 1,000 entries. The bundled
-fixture is demonstration data; it does not receive Bluetooth or Wi-Fi broadcasts.
-Add and test a receiver/decoder adapter before describing a deployment as live
-Remote ID tracking.
+`GET /api/remote-id/observations` and through SignalR; the most recent 1,000 are
+persisted, exported, and removed under track retention. AeroHub consumes decoded
+feed output; it does not itself receive BLE or Wi-Fi Remote ID broadcasts.
 
 ## Message and transport model
 
@@ -96,7 +95,7 @@ explicit in the contract.
 
 Validate before updating track state:
 
-- required UAS identity and valid message/profile encoding
+- valid message/profile encoding; an individual message may not carry a UAS ID
 - latitude and longitude range, decoded coordinate precision, and invalid/sentinel
   values defined by the applicable profile
 - timestamp freshness, clock skew, and ordering against the current track
@@ -124,8 +123,10 @@ report authenticated merely because its JSON schema is valid.
 - Keep import diagnostics for malformed, duplicate, stale, invalid-position, and
   out-of-order records. Do not route Remote ID through ACARS parsing.
 - Retain each decoded message as an observation even if it has no position yet.
-  Deduplicate only when a source supplies a stable observation ID; matching
-  payload values alone do not prove two broadcasts are duplicates.
+  A valid report without a UAS ID remains uncorrelated and must not create a
+  durable track from its observed radio MAC. Deduplicate on a stable source
+  observation ID or source-record reference; matching payload values alone do not
+  prove two broadcasts are duplicates.
 - Frontend labels must distinguish Remote ID serial/operator values from ICAO,
   callsign, registration, and ADS-B-derived classification. Do not label every
   Remote ID track "commercial"; use an explicit operation category or show it as
@@ -155,6 +156,13 @@ and other messages arrive separately. The README documents these consumer option
 - On the node itself, `/run/droneaware/detections.jsonl` is a rolling local file;
   it is not a remote integration endpoint.
 
+AeroHub's DroneAware receiver controls accept a base URL plus the snapshot and
+SSE paths. The adapter loads the snapshot before opening SSE and repeats that
+reconciliation after reconnect. Connection failure enters a degraded state and
+retries with bounded exponential backoff. Since the DroneAware local Web UI is
+unauthenticated, treat it as trusted-LAN-only and do not expose AeroHub's
+feed-control API to untrusted callers.
+
 The documented flat event shape includes `t` (Unix seconds), `mac` (observed
 source MAC), `radio`, `rssi`, `channel`, `type`, `lat`, `lon`, `alt`, `speed`,
 `hdg`, and `id`. Additional decoded fields are also included, such as `id_type`,
@@ -172,6 +180,11 @@ independent input, tolerate optional fields, merge compatible message types usin
 their actual identifiers and timestamps, and retain the original event for
 diagnostics. Treat the optional Web UI API as trusted-LAN-only unless protected by
 an authenticated proxy or equivalent network controls.
+
+AeroHub's DroneAware adapter restricts outbound socket connections to private
+RFC1918 IPv4 and IPv6 unique-local addresses after DNS resolution. Public,
+loopback, and link-local targets are rejected. Keep the feed-control API local or
+otherwise protected; network egress checks do not replace authorization.
 
 This repository is a receiver interoperability reference, not code to copy. Its
 repository states that its software is under the DroneAware Feeder Node Software

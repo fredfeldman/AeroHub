@@ -11,6 +11,8 @@ import type {
   HardwareSource,
   HardwareSourceDiagnostic,
   ImportDiagnostic,
+  RemoteIdFeedDiagnostic,
+  RemoteIdFeedStatus,
   Navaid,
   NormalizedAviationMessage,
   OperatorDiagnostics,
@@ -39,6 +41,8 @@ export type LiveStores = {
    */
   alertsKnown: Store<boolean>
   remoteIdObservations: Store<RemoteIdObservation[]>
+  remoteIdFeedStatus: Store<RemoteIdFeedStatus | null>
+  remoteIdFeedDiagnostics: Store<RemoteIdFeedDiagnostic[]>
   sondeTracks: Store<SondeTrack[]>
   externalProcesses: Store<ExternalDecoderProcess[]>
   externalDiagnostics: Store<ExternalDecoderDiagnostic[]>
@@ -78,6 +82,8 @@ export function createLiveStores(): LiveStores {
     alerts: createStore<AircraftAlert[]>([]),
     alertsKnown: createStore(false),
     remoteIdObservations: createStore<RemoteIdObservation[]>([]),
+    remoteIdFeedStatus: createStore<RemoteIdFeedStatus | null>(null),
+    remoteIdFeedDiagnostics: createStore<RemoteIdFeedDiagnostic[]>([]),
     sondeTracks: createStore<SondeTrack[]>([]),
     externalProcesses: createStore<ExternalDecoderProcess[]>([]),
     externalDiagnostics: createStore<ExternalDecoderDiagnostic[]>([]),

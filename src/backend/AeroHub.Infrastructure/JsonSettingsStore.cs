@@ -137,7 +137,8 @@ public sealed class JsonSettingsStore : ISettingsStore
             MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter,
             ExternalDecoders: Usable(input.ExternalDecoders ?? [], decoder => decoder.ProcessId)
                 .Select(decoder => decoder with { ExecutablePath = decoder.ExecutablePath ?? string.Empty, Arguments = decoder.Arguments ?? string.Empty })
-                .ToArray()
+                .ToArray(),
+            RemoteIdFeed: SanitizeRemoteIdFeed(input.RemoteIdFeed, defaults.RemoteIdFeed ?? new RemoteIdFeedSettings())
         );
     }
 
@@ -150,4 +151,38 @@ public sealed class JsonSettingsStore : ISettingsStore
             .GroupBy(entry => id(entry)!, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.Last())
             .ToArray();
+
+    private static RemoteIdFeedSettings SanitizeRemoteIdFeed(RemoteIdFeedSettings? settings, RemoteIdFeedSettings defaults)
+    {
+        settings ??= defaults;
+        var baseUrl = string.IsNullOrWhiteSpace(settings.BaseUrl) ? null : settings.BaseUrl.Trim().TrimEnd('/');
+        var validBaseUrl = baseUrl is not null
+            && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https"
+            && string.IsNullOrEmpty(uri.UserInfo)
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment);
+
+        return settings with
+        {
+            BaseUrl = validBaseUrl ? baseUrl : null,
+            SnapshotPath = NormalizePath(settings.SnapshotPath, defaults.SnapshotPath),
+            EventsPath = NormalizePath(settings.EventsPath, defaults.EventsPath),
+            AutoConnect = settings.AutoConnect && validBaseUrl
+        };
+    }
+
+    private static string NormalizePath(string? path, string fallback)
+    {
+        var normalized = string.IsNullOrWhiteSpace(path) ? fallback : path.Trim();
+        if (normalized.Contains('\\')
+            || normalized.Contains('\r')
+            || normalized.Contains('\n')
+            || normalized.StartsWith("//", StringComparison.Ordinal))
+        {
+            return fallback;
+        }
+
+        return normalized.StartsWith('/') ? normalized : $"/{normalized}";
+    }
 }

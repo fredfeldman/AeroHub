@@ -39,7 +39,7 @@ export const IMPORT_JOBS = {
     importId: 'local-remote-id-json',
     pending: 'Importing Remote ID reports',
     failure: 'Remote ID import failed',
-    describe: (result) => `${result.acceptedRecords} drone tracks / ${result.rejectedRecords} quarantined`,
+    describe: (result) => `${result.acceptedRecords} observations retained / ${result.rejectedRecords} quarantined`,
     refreshes: [refresh.aircraftTracks, refresh.remoteIdObservations],
   },
   satcom: {

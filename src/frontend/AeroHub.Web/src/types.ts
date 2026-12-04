@@ -300,6 +300,34 @@ export type RemoteIdObservation = {
   validationWarnings: string[]
 }
 
+export type RemoteIdFeedStatus = {
+  id: string
+  state: SourceState
+  baseUrl?: string
+  snapshotPath: string
+  eventsPath: string
+  acceptedObservations: number
+  rejectedObservations: number
+  connectedAtUtc?: string
+  lastEventAtUtc?: string
+  lastError?: string
+}
+
+export type RemoteIdFeedDiagnostic = {
+  id: string
+  occurredAtUtc: string
+  severity: string
+  code: string
+  message: string
+  rawReference?: string
+}
+
+export type RemoteIdFeedForm = {
+  baseUrl: string
+  snapshotPath: string
+  eventsPath: string
+}
+
 export type SondeTrack = {
   serial: string
   updatedAtUtc: string
@@ -487,6 +515,7 @@ export type StorageSnapshot = {
   bytesUsed: number
   checkedAtUtc: string
   positionSampleCount?: number
+  remoteIdObservationCount?: number
 }
 
 export type HardwareSource = {

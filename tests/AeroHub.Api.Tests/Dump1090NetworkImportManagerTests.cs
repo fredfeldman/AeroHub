@@ -298,6 +298,10 @@ public class Dump1090NetworkImportManagerTests
         public bool Upsert(AircraftTrackSnapshot track) => throw new InvalidOperationException("store unavailable");
 
         public IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks() => [];
+
+        public event EventHandler? TracksPruned { add { } remove { } }
+
+        public void PruneOlderThan(DateTimeOffset updatedBeforeUtc) { }
     }
 
     [Fact]

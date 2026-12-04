@@ -1,19 +1,35 @@
 import { formatAge, formatCoordinate, formatTime } from '../../lib/format.ts'
-import type { AircraftTrack, RemoteIdObservation } from '../../types.ts'
+import type { AircraftTrack, RemoteIdFeedDiagnostic, RemoteIdFeedForm, RemoteIdFeedStatus, RemoteIdObservation } from '../../types.ts'
 import { sortAircraftTracks } from '../aircraft/tracks.ts'
+import '../imports/imports.css'
 
 export function CommercialDronePanel({
   tracks,
   observations,
   actionState,
   onStartImport,
+  feedStatus,
+  feedDiagnostics,
+  feedForm,
+  feedActionState,
+  onFeedFormChange,
+  onConnectFeed,
+  onDisconnectFeed,
 }: {
   tracks: AircraftTrack[]
   observations: RemoteIdObservation[]
   actionState: string
   onStartImport: () => void
+  feedStatus: RemoteIdFeedStatus | null
+  feedDiagnostics: RemoteIdFeedDiagnostic[]
+  feedForm: RemoteIdFeedForm
+  feedActionState: string
+  onFeedFormChange: (form: RemoteIdFeedForm) => void
+  onConnectFeed: () => void
+  onDisconnectFeed: () => void
 }) {
-  const drones = sortAircraftTracks(tracks.filter((track) => track.remoteIdSerialNumber))
+  // By source type: a drone known only by a session ID has no serial number.
+  const drones = sortAircraftTracks(tracks.filter((track) => track.sourceType === 'Remote ID drone'))
 
   return (
     <article className="panel" id="commercial-drones">
@@ -28,13 +44,57 @@ export function CommercialDronePanel({
         Import Remote ID Sample
       </button>
       <p className="panel-copy status-line">{actionState}</p>
+      <section className="dump1090-panel" aria-label="DroneAware Remote ID receiver feed">
+        <div className="panel-heading compact-heading">
+          <h3>DroneAware Receiver Feed</h3>
+          <span>{feedStatus?.state ?? 'Offline'}</span>
+        </div>
+        <p className="panel-copy">Connect to a DroneAware Node local Web UI. The snapshot loads current state; its SSE endpoint streams subsequent decoded reports.</p>
+        <div className="dump1090-form">
+          <label>
+            Base URL
+            <input type="url" value={feedForm.baseUrl} placeholder="http://droneaware-node:5000" onChange={(event) => onFeedFormChange({ ...feedForm, baseUrl: event.target.value })} />
+          </label>
+          <label>
+            Snapshot path
+            <input type="text" value={feedForm.snapshotPath} onChange={(event) => onFeedFormChange({ ...feedForm, snapshotPath: event.target.value })} />
+          </label>
+          <label>
+            Events path
+            <input type="text" value={feedForm.eventsPath} onChange={(event) => onFeedFormChange({ ...feedForm, eventsPath: event.target.value })} />
+          </label>
+        </div>
+        <div className="scenario-actions">
+          <button className="action compact-action" type="button" onClick={onConnectFeed} disabled={!feedForm.baseUrl.trim()}>Connect</button>
+          <button className="action compact-action secondary" type="button" onClick={onDisconnectFeed} disabled={!feedStatus || feedStatus.state === 'Offline'}>Disconnect</button>
+        </div>
+        <p className="panel-copy status-line">{feedActionState}{feedStatus?.lastError ? ` / ${feedStatus.lastError}` : ''}</p>
+        {feedStatus ? (
+          <dl className="metrics compact">
+            <div><dt>Accepted observations</dt><dd>{feedStatus.acceptedObservations}</dd></div>
+            <div><dt>Rejected observations</dt><dd>{feedStatus.rejectedObservations}</dd></div>
+            <div><dt>Last event</dt><dd>{formatTime(feedStatus.lastEventAtUtc)}</dd></div>
+          </dl>
+        ) : null}
+        {feedDiagnostics.length > 0 ? (
+          <ol className="diagnostics" aria-label="DroneAware feed diagnostics">
+            {feedDiagnostics.slice(0, 5).map((diagnostic) => (
+              <li key={diagnostic.id}>
+                <strong>{diagnostic.code}</strong>
+                <span>{diagnostic.message}</span>
+                <small>{diagnostic.severity} / {formatTime(diagnostic.occurredAtUtc)}</small>
+              </li>
+            ))}
+          </ol>
+        ) : <p className="empty-state">No DroneAware feed diagnostics.</p>}
+      </section>
       {drones.length === 0 ? (
         <p className="empty-state">No Remote ID drone reports available.</p>
       ) : (
         <div className="aircraft-table" aria-label="Commercial drone tracks">
           {drones.map((drone) => (
             <div key={drone.aircraftIdentifier} className={drone.isStale ? 'aircraft-row stale' : 'aircraft-row'}>
-              <strong>{drone.remoteIdSerialNumber}</strong>
+              <strong>{drone.remoteIdSerialNumber ?? drone.aircraftIdentifier.replace(/^RID:/, '')}</strong>
               <span>{drone.remoteIdOperationType ?? 'Operation type unknown'} / {drone.confidence}</span>
               <span>Operator ID: {drone.remoteIdOperatorId ?? 'Not provided'}</span>
               <span>{formatCoordinate(drone.latitude, drone.longitude)} / Geodetic: {drone.remoteIdAltitudeGeodeticMeters?.toFixed(1) ?? 'n/a'} m / AGL: {drone.remoteIdHeightAboveGroundMeters?.toFixed(1) ?? 'n/a'} m</span>
