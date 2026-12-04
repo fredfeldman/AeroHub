@@ -258,7 +258,7 @@ public class DataIntegrityTests
             firstRun.Upsert(CreateTrack("A1B2C3", FixtureNow.AddMinutes(-2)));
         }
 
-        var restarted = new InMemoryAircraftTrackStore(clock, store);
+        using var restarted = new InMemoryAircraftTrackStore(clock, store);
         Assert.True(restarted.Upsert(CreateTrack("D4E5F6", FixtureNow.AddMinutes(-1))));
 
         var tracks = restarted.GetCurrentTracks();

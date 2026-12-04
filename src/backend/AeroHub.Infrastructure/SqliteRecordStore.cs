@@ -748,6 +748,11 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
 
     public void Dispose()
     {
-        _connection.Dispose();
+        // Under the lock: a background track save may be mid-transaction, and closing the
+        // connection under it fails that save (and the dispose) with a rollback error.
+        lock (_gate)
+        {
+            _connection.Dispose();
+        }
     }
 }
