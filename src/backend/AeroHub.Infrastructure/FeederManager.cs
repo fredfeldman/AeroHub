@@ -18,6 +18,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
     public const string SbsOutboundId = "sbs-outbound";
     private const int MaximumDiagnostics = 200;
     private const string BeastUnavailable = "Beast output needs raw Mode S frames. AeroHub receives decoded tracks (dump1090 JSON, imports), so it can't produce Beast; use the SBS-1 feeders instead.";
+    private const int MaximumRememberedAircraft = 5000;
     private static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SnapshotMaximumAge = TimeSpan.FromMinutes(1);
 
@@ -28,6 +29,10 @@ public sealed class FeederManager : IFeederManager, IDisposable
     private readonly List<FeederDiagnostic> _diagnostics = [];
     private readonly Dictionary<string, FeederStatusSnapshot> _feeders = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SbsOutput> _outputs = new(StringComparer.OrdinalIgnoreCase);
+
+    // Position time last sent per aircraft: an update that doesn't move it on only changed the
+    // squawk, so only the squawk line goes out rather than the old position again.
+    private readonly Dictionary<string, DateTimeOffset> _lastPositionSentAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _disposed = new();
     private int _diagnosticSequence;
 
@@ -146,7 +151,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
             throw;
         }
 
-        var updated = GetFeeder(feeder.Id) with
+        FeederStatusSnapshot? updated = GetFeeder(feeder.Id) with
         {
             State = output.State,
             Host = host,
@@ -159,7 +164,28 @@ public sealed class FeederManager : IFeederManager, IDisposable
             LastSentAtUtc = null,
             LastError = null,
         };
-        SetFeeder(updated);
+
+        // A Stop that took the output while it was starting owns the feeder's state; publish
+        // "running" only while this output is still the registered one.
+        lock (_gate)
+        {
+            if (!(_outputs.TryGetValue(feeder.Id, out var registered) && ReferenceEquals(registered, output)))
+            {
+                updated = null;
+            }
+            else
+            {
+                _feeders[feeder.Id] = updated;
+            }
+        }
+
+        if (updated is null)
+        {
+            await output.DisposeAsync();
+            return GetFeeder(feeder.Id);
+        }
+
+        FeederStateChanged?.Invoke(this, GetFeeder(feeder.Id));
         PersistFeederSettings();
         AddDiagnostic(feeder.Id, "Info", "FEEDER_STARTED", feeder.Mode == FeederMode.ServerListener
             ? $"Serving SBS-1 on {host}:{port}."
@@ -267,9 +293,24 @@ public sealed class FeederManager : IFeederManager, IDisposable
     private void OnTrackUpdated(object? sender, AircraftTrackSnapshot track)
     {
         SbsOutput[] outputs;
+        bool statusOnly;
 
         lock (_gate)
         {
+            // Kept even with no output running, so a reader that connects later isn't sent an
+            // old position as new when only the squawk changes.
+            statusOnly = _lastPositionSentAt.TryGetValue(track.AircraftIdentifier, out var lastSentAt) && track.UpdatedAtUtc <= lastSentAt;
+
+            if (!statusOnly)
+            {
+                if (_lastPositionSentAt.Count >= MaximumRememberedAircraft && !_lastPositionSentAt.ContainsKey(track.AircraftIdentifier))
+                {
+                    ForgetOldestPositions();
+                }
+
+                _lastPositionSentAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
+            }
+
             if (_outputs.Count == 0)
             {
                 return;
@@ -278,7 +319,7 @@ public sealed class FeederManager : IFeederManager, IDisposable
             outputs = [.. _outputs.Values];
         }
 
-        var lines = SbsFormatter.FormatTrack(track, _clock.UtcNow);
+        var lines = SbsFormatter.FormatTrack(track, _clock.UtcNow, statusOnly);
 
         if (lines.Count == 0)
         {
@@ -290,6 +331,19 @@ public sealed class FeederManager : IFeederManager, IDisposable
         foreach (var output in outputs)
         {
             output.Send(chunk);
+        }
+    }
+
+    /// <summary>
+    /// Drops the older half of the remembered position times. Halving rather than removing one
+    /// keeps the sort rare: it runs once per <see cref="MaximumRememberedAircraft"/>/2 new aircraft.
+    /// Forgetting an aircraft only means its next status-only change resends its last position.
+    /// </summary>
+    private void ForgetOldestPositions()
+    {
+        foreach (var key in _lastPositionSentAt.OrderBy(pair => pair.Value).Take(_lastPositionSentAt.Count / 2).Select(pair => pair.Key).ToArray())
+        {
+            _lastPositionSentAt.Remove(key);
         }
     }
 
@@ -313,17 +367,35 @@ public sealed class FeederManager : IFeederManager, IDisposable
 
                 foreach (var (id, output) in outputs)
                 {
-                    var current = GetFeeder(id);
-                    var updated = WithCounters(current, output) with
-                    {
-                        State = output.State,
-                        LastError = output.LastError,
-                        ConnectedClients = output.ConnectedClients,
-                    };
+                    FeederStatusSnapshot? updated = null;
 
-                    if (updated != current)
+                    // Checked and written under the lock: a feeder stopped since the list was
+                    // taken is Offline now, and this tick must not put it back Online.
+                    lock (_gate)
                     {
-                        SetFeeder(updated);
+                        if (!_outputs.TryGetValue(id, out var registered) || !ReferenceEquals(registered, output))
+                        {
+                            continue;
+                        }
+
+                        var current = _feeders[id];
+                        var next = WithCounters(current, output) with
+                        {
+                            State = output.State,
+                            LastError = output.LastError,
+                            ConnectedClients = output.ConnectedClients,
+                        };
+
+                        if (next != current)
+                        {
+                            _feeders[id] = next;
+                            updated = next;
+                        }
+                    }
+
+                    if (updated is not null)
+                    {
+                        FeederStateChanged?.Invoke(this, updated);
                     }
                 }
             }
@@ -348,6 +420,12 @@ public sealed class FeederManager : IFeederManager, IDisposable
 
     private FeederStatusSnapshot GetFeeder(string feederId)
     {
+        // A request body can leave the id out, and a null key would throw a bare 500.
+        if (string.IsNullOrWhiteSpace(feederId))
+        {
+            throw new InvalidOperationException("A feeder id is required.");
+        }
+
         lock (_gate)
         {
             return _feeders.TryGetValue(feederId, out var feeder)

@@ -15,7 +15,8 @@ public sealed class AeroHubHub(
     IWefaxReplayService wefaxReplayService,
     IDump1090NetworkImportManager dump1090ImportManager,
     IFeederManager feederManager,
-    ISettingsStore settingsStore) : Hub
+    ISettingsStore settingsStore,
+    IAircraftAlertMonitor alertMonitor) : Hub
 {
     public Task GetRecentMessages(int limit = 50)
     {
@@ -95,5 +96,10 @@ public sealed class AeroHubHub(
     public Task GetSettings()
     {
         return Clients.Caller.SendAsync("settings.snapshot", settingsStore.GetSettings());
+    }
+
+    public Task GetAlerts()
+    {
+        return Clients.Caller.SendAsync("alert.snapshot", alertMonitor.GetAlerts());
     }
 }

@@ -3,12 +3,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Infrastructure.Alerts;
 using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
 
 public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager, IDisposable
 {
+    private static readonly TimeSpan MaximumReceiverClockSkew = TimeSpan.FromSeconds(30);
     private const string ImportId = "dump1090-network";
     private const int MaximumDiagnostics = 200;
     private const string AdapterName = "Dump1090NetworkImportManager";
@@ -19,6 +21,7 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
     private readonly IClock _clock;
     private readonly IAircraftTrackStore _aircraftTrackStore;
     private readonly IAircraftRegistryLookup _aircraftRegistryLookup;
+    private readonly IAircraftAlertMonitor? _alertMonitor;
     private readonly ISettingsStore? _settingsStore;
 
     private readonly object _gate = new();
@@ -44,13 +47,15 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
         IClock clock,
         IAircraftTrackStore aircraftTrackStore,
         IAircraftRegistryLookup aircraftRegistryLookup,
-        ISettingsStore? settingsStore = null)
+        ISettingsStore? settingsStore = null,
+        IAircraftAlertMonitor? alertMonitor = null)
     {
         _httpClientFactory = httpClientFactory;
         _clock = clock;
         _aircraftTrackStore = aircraftTrackStore;
         _aircraftRegistryLookup = aircraftRegistryLookup;
         _settingsStore = settingsStore;
+        _alertMonitor = alertMonitor;
 
         var dump1090Settings = _settingsStore?.GetSettings().Dump1090;
 
@@ -317,6 +322,15 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
 
         var receivedAtUtc = _clock.UtcNow;
 
+        // Ages are counted back from dump1090's own "now", the moment it wrote the file. Counted
+        // from when AeroHub fetched it instead, an unchanged position gets a slightly different
+        // time on every poll and is saved again as a new track point. dump1090's clock is only
+        // trusted when it roughly agrees with ours.
+        var observedAtUtc = ReportedAge.FromUnixSeconds(response.Now) is { } fileWrittenAtUtc
+            && (fileWrittenAtUtc - receivedAtUtc).Duration() <= MaximumReceiverClockSkew
+                ? fileWrittenAtUtc
+                : receivedAtUtc;
+
         foreach (var entry in response.Aircraft)
         {
             var rawReference = $"{uri}#{entry.Hex ?? "unknown"}";
@@ -328,22 +342,47 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
             }
 
             hex = hex.ToUpperInvariant();
+            _aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
+            var hasPosition = ImportRules.IsValidCoordinate(entry.Lat, entry.Lon);
+
+            var squawk = AircraftAlertRules.NormalizeSquawk(entry.Squawk);
+            var emergency = AircraftAlertRules.NormalizeEmergency(entry.Emergency);
+
+            // A squawk matters even when the position is missing, stale or unchanged, so the
+            // alert monitor hears every aircraft, not only those that make a new track point,
+            // and a known track takes the new squawk without waiting for a newer position.
+            // Only then: a new track point already carries the squawk to every subscriber.
+            void ReportStatusWithoutNewPosition()
+            {
+                var heardAtUtc = observedAtUtc - ReportedAge.FromSeconds(entry.Seen ?? entry.SeenPos);
+                _aircraftTrackStore.UpdateStatus(hex, squawk, emergency, heardAtUtc);
+                _alertMonitor?.Observe(new AircraftStatusReport(
+                    hex,
+                    heardAtUtc,
+                    squawk,
+                    emergency,
+                    string.IsNullOrWhiteSpace(entry.Flight) ? null : entry.Flight.Trim(),
+                    string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
+                    hasPosition && entry.SeenPos is not > 900 ? entry.Lat : null,
+                    hasPosition && entry.SeenPos is not > 900 ? entry.Lon : null,
+                    ParseAltBaro(entry.AltBaroRaw)));
+            }
 
             if (entry.SeenPos is > 900)
             {
+                ReportStatusWithoutNewPosition();
                 Quarantine("IMPORT_ADSB_STALE", "a stale position", hex, rawReference);
                 continue;
             }
 
-            if (!ImportRules.IsValidCoordinate(entry.Lat, entry.Lon))
+            if (!hasPosition)
             {
+                ReportStatusWithoutNewPosition();
                 Quarantine("IMPORT_ADSB_INVALID_POSITION", "invalid coordinates", hex, rawReference);
                 continue;
             }
 
-            _aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
-
-            var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, entry.SeenPos ?? 0));
+            var updatedAtUtc = observedAtUtc - ReportedAge.FromSeconds(entry.SeenPos);
             var track = new AircraftTrackSnapshot(
                 hex,
                 updatedAtUtc,
@@ -366,20 +405,26 @@ public sealed class Dump1090NetworkImportManager : IDump1090NetworkImportManager
                     "application/json; domain=dump1090-aircraft",
                     AdapterName,
                     AdapterVersion,
-                    response.Now is { } now ? DateTimeOffset.UnixEpoch.AddSeconds(now) : null,
+                    ReportedAge.FromUnixSeconds(response.Now),
                     receivedAtUtc,
                     rawReference),
                 EmitterCategory: string.IsNullOrWhiteSpace(entry.Category) ? null : entry.Category,
                 AircraftType: string.IsNullOrWhiteSpace(entry.AircraftType) ? registryEntry.IcaoTypeCode : entry.AircraftType,
                 Registration: string.IsNullOrWhiteSpace(entry.Registration) ? registryEntry.Registration : entry.Registration.Trim(),
                 OperatorName: registryEntry.Operator,
-                IsMilitary: registryEntry.IsMilitary);
+                IsMilitary: registryEntry.IsMilitary,
+                Squawk: squawk,
+                Emergency: emergency);
 
             // dump1090 re-sends every aircraft on every poll, so a position that is not newer
             // than the stored track is simply "no new data", not a fault worth reporting.
             if (_aircraftTrackStore.Upsert(track))
             {
                 accepted++;
+            }
+            else
+            {
+                ReportStatusWithoutNewPosition();
             }
         }
 

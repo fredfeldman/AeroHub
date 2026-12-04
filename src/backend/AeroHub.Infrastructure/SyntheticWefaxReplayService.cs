@@ -81,6 +81,13 @@ public sealed class SyntheticWefaxReplayService : IWefaxReplayService
 
     public WefaxDecoderState SetControls(bool isInverted, double slantCorrection)
     {
+        // Math.Clamp passes NaN through, and a NaN in the state can't be serialized: every
+        // later state response and settings save would fail.
+        if (!double.IsFinite(slantCorrection))
+        {
+            throw new InvalidOperationException("Slant correction must be a number between -3 and 3.");
+        }
+
         lock (_gate)
         {
             _isInverted = isInverted;

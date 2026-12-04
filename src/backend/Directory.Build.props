@@ -1,0 +1,8 @@
+<Project>
+  <!-- The AeroHub release version, for every backend assembly. The installer
+       (installer/AeroHub.iss) and the console (src/frontend/AeroHub.Web/package.json)
+       carry the same number; change all three together. -->
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+  </PropertyGroup>
+</Project>

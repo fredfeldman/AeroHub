@@ -10,6 +10,16 @@ AeroHub currently targets a local dev-first deployment model:
 
 This keeps the project easy to validate while still exposing a production-style runtime contract for release candidate testing.
 
+## Versioning
+
+The release version lives in three places, changed together:
+
+- `src/backend/Directory.Build.props` (`<Version>`): every backend assembly, and the version `/api/health` and operator diagnostics report
+- `installer/AeroHub.iss` (`MyAppVersion`): the installed app's version in Windows
+- `src/frontend/AeroHub.Web/package.json` (`version`, via `npm version <x.y.z> --no-git-tag-version`)
+
+A release is tagged `v<x.y.z>` on `main`, with the Windows installer attached.
+
 ## Packaging flow
 
 From the repository root:

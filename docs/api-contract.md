@@ -24,7 +24,8 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 
 - `GET /api/messages/recent?limit=50`: recent normalized aviation messages.
 - `GET /api/aircraft`: current non-stale aircraft tracks (ADS-B, ADS-C and Remote ID; Remote ID identifiers use the `RID:` prefix).
-- `GET /api/aircraft/{aircraftIdentifier}/history?limit=300`: stored position history for one aircraft.
+- `GET /api/aircraft/{aircraftIdentifier}/history?limit=300`: stored position history for one aircraft. Positions are saved in the background; the request waits up to 3 s for ones still queued, then returns what is already saved.
+- `GET /api/alerts`: emergency alerts, active ones first (newest first), then up to 20 recently cleared. An alert is raised when an aircraft track carries squawk 7500, 7600 or 7700, or an ADS-B `emergency` status of `general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed` or `reserved` (the status wins when both are present). For dump1090/readsb every aircraft entry counts, including ones with no usable position; reports older than the stale-track timeout (an imported recording, say) never raise an alert. It is cleared when the aircraft reports a normal squawk or status (`clearedReason: "reported-normal"`), when it reports a different emergency (`"superseded"`, and a new alert is raised), or when it hasn't been heard for the stale-track timeout (`"not-heard"`). Updates that carry neither field, such as ACARS positions, leave an alert as it is, and the aircraft's track keeps the last reported `squawk` and `emergency` (unless the track had gone stale). A dump1090/readsb squawk change updates the track even when its position hasn't moved on. Alert ids are unique across backend restarts. Active and recently cleared alerts are saved in the record store (`aircraft_alerts` in SQLite, `aircraft-alerts.jsonl` for JSONL), so after a restart an ongoing emergency keeps its `id` and `raisedAtUtc`; a saved alert whose aircraft hasn't been heard within the stale-track timeout is cleared as `not-heard` at startup. A reconnecting client requests `GetAlerts` before its other snapshots. Tracks carry `squawk` (four octal digits) and `emergency` when the source reports them: dump1090/readsb JSON and ADS-B NDJSON imports. `statusHeardAtUtc` is set when the squawk/emergency was heard later than the track's position (`updatedAtUtc`); it is saved with the track, so after a restart an older report still can't bring back a previous squawk.
 - `GET /api/aircraft/{aircraftIdentifier}/photo`: Planespotters photo lookup; 404 unless the identifier is a six-digit ICAO hex address.
 - `GET /api/remote-id/observations?limit=100`: recent decoded Remote ID observations (bounded in-memory window).
 - `GET /api/sondes`: current radiosonde tracks.
@@ -34,7 +35,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 ### Sources, settings and decoders
 
 - `GET /api/sources`: frequency profiles from settings, reported as signal sources.
-- `GET /api/settings`, `PUT /api/settings`: decoder settings.
+- `GET /api/settings`, `PUT /api/settings`: decoder settings. List entries that are null or have no id (`feederId`, `sourceId`, `id`, `processId`) are dropped on save and on load, one entry per id is kept, and a non-finite WEFAX slant correction becomes 0.
 - `GET /api/decoders`: decoder catalog and state.
 
 ### Imports
@@ -52,7 +53,7 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `POST /api/feeders/start` (body: `FeederStartRequest` with `feederId`, optional `host`, `port`), `POST /api/feeders/{feederId}/stop`
 - `POST /api/feeders/{feederId}/test`: send every aircraft updated in the last minute right away (400 if the feeder is stopped or there are none).
 
-Feeders share live aircraft as BaseStation (SBS-1) lines: `sbs-server` listens (default `127.0.0.1:30003`) for SBS readers, and `sbs-outbound` pushes to a receiver's SBS input (default `127.0.0.1:30008`), reconnecting with backoff. The two Beast feeders are listed with `isAvailable: false` and an `unavailableReason`: Beast needs raw Mode S frames, and AeroHub only receives decoded tracks.
+Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 with the squawk when known; the emergency flag is `-1` while the aircraft is in an emergency): `sbs-server` listens (default `127.0.0.1:30003`) for SBS readers, and `sbs-outbound` pushes to a receiver's SBS input (default `127.0.0.1:30008`), reconnecting with backoff. The two Beast feeders are listed with `isAvailable: false` and an `unavailableReason`: Beast needs raw Mode S frames, and AeroHub only receives decoded tracks.
 
 ### External decoders and hardware sources
 
@@ -67,13 +68,13 @@ Feeders share live aircraft as BaseStation (SBS-1) lines: `sbs-server` listens (
 
 - `POST /api/fixtures/replay/acars`
 - `GET /api/streams/synthetic/metrics`, `POST /api/streams/synthetic/replay?speedMultiplier=1`
-- `GET /api/wefax/state`, `POST /api/wefax/replay?lineCount=96&partial=false`, `POST /api/wefax/controls?isInverted=false&slantCorrection=0`
+- `GET /api/wefax/state`, `POST /api/wefax/replay?lineCount=96&partial=false`, `POST /api/wefax/controls?isInverted=false&slantCorrection=0` (a non-finite `slantCorrection` returns 400)
 
 ### Storage
 
 - `GET /api/storage`
 - `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`)
-- `POST /api/storage/export?exportName=manual-snapshot`
+- `POST /api/storage/export?exportName=manual-snapshot` (written to a staging folder and swapped in, so a failed export keeps the previous one of that name; ingestion keeps running while it exports; it waits up to 30 s for queued track saves first)
 
 ### Planned, not implemented
 
@@ -103,13 +104,14 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 | `GetFeeders()` | `feeder.snapshot` |
 | `GetFeederDiagnostics(limit = 50)` | `feeder.diagnostic.snapshot` |
 | `GetSettings()` | `settings.snapshot` |
+| `GetAlerts()` | `alert.snapshot` |
 
 ### Broadcasts (sent to all clients)
 
-- `message.received`: one normalized aviation message.
+- `message.received`: one normalized aviation message. Messages, `import.diagnostic` and `remote-id.observation` events are sent on the same 250 ms tick as `aircraft.batch`, only the newest 25, 25 and 100 per tick respectively, so a bulk import can't flood the connection; the full set stays available over HTTP.
 - `aircraft.batch`: an array of aircraft track snapshots. Track updates are coalesced per aircraft and flushed every 250 ms (`SignalR:AircraftBatchIntervalMilliseconds`, 50 to 5000), so each batch carries the latest track for every aircraft that changed since the previous one. Clients merge it into their track list by `aircraftIdentifier`. This replaced the per-update `aircraft.updated` event.
 - `remote-id.observation`: one decoded Remote ID observation.
-- `sonde.updated`: one radiosonde track changed.
+- `sonde.updated`: one radiosonde track changed. Sent on the 250 ms tick with only the latest telemetry per sonde, so a large radiosonde import does not flood clients.
 - `import.updated`, `import.diagnostic`: import state and diagnostics.
 - `dump1090.updated`, `dump1090.diagnostic`: dump1090 connection state and diagnostics. Quarantined aircraft are summarised as one diagnostic per reason, at most once a minute; positions that haven't changed are not reported.
 - `feeder.updated`, `feeder.diagnostic`
@@ -118,6 +120,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 - `spectrum.frame`, `waterfall.rows`, `stream.metrics`: reduced visualization products.
 - `wefax.state`, `wefax.lines`
 - `settings.updated`: decoder settings changed.
+- `alert.raised`, `alert.cleared`: one aircraft alert, sent immediately rather than with the aircraft batch. A cleared alert has the same `id` as the raise it ends, with `clearedAtUtc`, `clearedReason` and `isActive: false`.
 
 ### Planned, not implemented
 
@@ -191,7 +194,7 @@ External decoder process snapshots include process ID, display name, executable 
 
 External decoder diagnostics include diagnostic ID, timestamp, process ID, severity, code, and message.
 
-`dumphfdl` and `dumpvdl2` are launched as real processes (`canLaunch: true`). The executable is looked up on PATH unless a full path is given, and its file name must be the decoder's ID. Snapshots add `executablePath`, `arguments`, the OS `processId` while running, and `linesRead`, `messagesPublished`, `framesWithoutMessages` and `lastOutputAtUtc` (published about once a second). ACARS carried in HFDL or VDL2 frames becomes normalized messages with provenance path `ExternalProcess` and raw reference `{processId}:stdout:{line}`. A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; one that ran for a minute before exiting gets a fresh set of restarts. Settings keep each decoder's executable, arguments and whether to start it with AeroHub. The scenario simulation remains for `dump1090` and for decoders that aren't running.
+`dumphfdl` and `dumpvdl2` are launched as real processes (`canLaunch: true`). The executable is looked up on PATH unless a full path is given, and its file name must be the decoder's ID. On Windows it must be a `.exe`: a `.cmd` or `.bat` would run through `cmd.exe`, where the arguments could chain other commands. Duplicate frames (the same aircraft, message number and text) are counted, with a diagnostic for the 1st, 10th, 100th and so on. Snapshots add `executablePath`, `arguments`, the OS `processId` while running, and `linesRead`, `messagesPublished`, `framesWithoutMessages` and `lastOutputAtUtc` (published about once a second). ACARS carried in HFDL or VDL2 frames becomes normalized messages with provenance path `ExternalProcess` and raw reference `{processId}:stdout:{line}`. A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; one that ran for a minute before exiting gets a fresh set of restarts. Settings keep each decoder's executable, arguments and whether to start it with AeroHub. The scenario simulation remains for `dump1090` and for decoders that aren't running.
 
 ## Sprint 8 Datalink and SATCOM Details
 
@@ -219,6 +222,6 @@ Hardware source snapshots expose adapter name, input kind, owner decoder, capabi
 
 Capabilities include sample-rate range, maximum bandwidth, frequency range, gain controls, exclusive-ownership requirement, stream framing, and tune-command acknowledgement behavior.
 
-`rtl-tcp-local` is a real rtl_tcp client. It connects, requires the 12-byte `RTL0` greeting (reported as `deviceInfo`, for example `R820T, 29 gain steps`), and sends sample rate, frequency, gain mode and gain commands. It then reads the IQ stream in 16 KiB buffers, reporting `buffersReceived`, `signalLevelDbfs` and `isClipping` (more than 1% of samples at full scale) about once a second. If the server drops or stalls for 5 seconds it reconnects up to 5 times with growing delays, then marks the source `Failed`. `endpoint` shows the `host:port`. The IQ is measured but not yet fed to the spectrum display or decoders. The file/audio source is still simulated.
+`rtl-tcp-local` is a real rtl_tcp client. It connects, requires the 12-byte `RTL0` greeting (reported as `deviceInfo`, for example `R820T, 29 gain steps`), and sends sample rate, frequency, gain mode and gain commands. Sample rates between 300,001 and 900,000 S/s are refused with 400, since the RTL2832U cannot use them. It then reads the IQ stream in 16 KiB buffers, reporting `buffersReceived`, `signalLevelDbfs` and `isClipping` (more than 1% of samples at full scale) about once a second. If the server drops or stalls for 5 seconds it reconnects up to 5 times with growing delays, then marks the source `Failed`. `endpoint` shows the `host:port`. The IQ is measured but not yet fed to the spectrum display or decoders. The file/audio source is still simulated.
 
 Metrics include configured sample rate, bandwidth, tuned frequency, buffers received, dropped buffers, reconnect count, signal level, SNR, queue depth, clipping state, and last buffer timestamp.

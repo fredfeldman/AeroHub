@@ -1,5 +1,6 @@
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Infrastructure.Alerts;
 
 namespace AeroHub.Infrastructure.Imports;
 
@@ -47,7 +48,7 @@ public sealed class AdsbImportMapper(
         var receivedAtUtc = clock.UtcNow;
 
         // A negative "seen" age would date the position in the future; treat it as "just now".
-        var updatedAtUtc = receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, seenPositionSeconds ?? 0));
+        var updatedAtUtc = receivedAtUtc - ReportedAge.FromSeconds(seenPositionSeconds);
         aircraftRegistryLookup.TryLookup(hex, out var registryEntry);
         var aircraftType = record.EffectiveAircraftType;
         var registration = record.EffectiveRegistration;
@@ -80,7 +81,9 @@ public sealed class AdsbImportMapper(
             AircraftType: string.IsNullOrWhiteSpace(aircraftType) ? registryEntry.IcaoTypeCode : aircraftType.Trim(),
             Registration: string.IsNullOrWhiteSpace(registration) ? registryEntry.Registration : registration.Trim(),
             OperatorName: registryEntry.Operator,
-            IsMilitary: registryEntry.IsMilitary);
+            IsMilitary: registryEntry.IsMilitary,
+            Squawk: AircraftAlertRules.NormalizeSquawk(record.Squawk),
+            Emergency: AircraftAlertRules.NormalizeEmergency(record.Emergency));
 
         return aircraftTrackStore.Upsert(track)
             ? ImportOutcome.Accept($"Imported ADS-B aircraft {hex}.")

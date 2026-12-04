@@ -18,7 +18,11 @@ import { createLiveStores } from './realtime/liveStores.ts'
 import { LiveStoresContext } from './realtime/LiveStoresContext.ts'
 import { loadStartupState } from './realtime/loadStartupState.ts'
 import { useStore } from './realtime/store.ts'
+import { startTrackExpiry } from './realtime/trackExpiry.ts'
 import type { HealthState } from './types.ts'
+
+/** Connect the hub after this long even if the startup load hasn't finished. */
+const STARTUP_HUB_FALLBACK_MS = 10_000
 
 /**
  * The console shell: loads the initial state, keeps the hub connected, and lays out the
@@ -28,6 +32,9 @@ function App() {
   const [live] = useState(createLiveStores)
   const [health, setHealth] = useState<HealthState>({ status: 'checking' })
   const [hubState, setHubState] = useState<HubConnectionState>(HubConnectionState.Disconnected)
+  // The hub connects once the startup load has settled, so its snapshots (and any event
+  // after them) always land after the HTTP results and are never overwritten by older data.
+  const [startupSettled, setStartupSettled] = useState(false)
   // The list and the detail panel live in different grid cells but share these.
   const [messageFilter, setMessageFilter] = useState('all')
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null)
@@ -36,6 +43,8 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController()
+    // A slow endpoint mustn't hold up live updates (and alerts) for long.
+    const startupFallback = setTimeout(() => setStartupSettled(true), STARTUP_HUB_FALLBACK_MS)
 
     loadStartupState(live, controller.signal)
       .then((data) => setHealth({ status: 'online', data }))
@@ -47,13 +56,36 @@ function App() {
       .finally(() => {
         if (!controller.signal.aborted) {
           live.isInitialLoad.set(false)
+          setStartupSettled(true)
         }
       })
 
-    return () => controller.abort()
+    return () => {
+      clearTimeout(startupFallback)
+      controller.abort()
+    }
   }, [live])
 
-  useEffect(() => connectHub(live, { onStateChange: setHubState }), [live])
+  useEffect(() => (startupSettled ? connectHub(live, { onStateChange: setHubState }) : undefined), [live, startupSettled])
+
+  // The backend was down when the page loaded, and the hub has just reached it: load what the
+  // hub has no snapshot for (navaids, sources, storage, operator diagnostics) and the health.
+  const isOffline = health.status === 'offline'
+  useEffect(() => {
+    if (!isOffline || hubState !== HubConnectionState.Connected) {
+      return undefined
+    }
+
+    const controller = new AbortController()
+    loadStartupState(live, controller.signal)
+      .then((data) => setHealth({ status: 'online', data }))
+      .catch(() => {
+        // Still offline; the next reconnect tries again.
+      })
+
+    return () => controller.abort()
+  }, [live, isOffline, hubState])
+  useEffect(() => startTrackExpiry(live), [live])
 
   return (
     <LiveStoresContext.Provider value={live}>

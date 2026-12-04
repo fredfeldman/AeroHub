@@ -16,7 +16,7 @@ public class Dump1090NetworkImportManagerTests
           "now": 1700000000.0,
           "messages": 12345,
           "aircraft": [
-            { "hex": "a1b2c3", "flight": "AAL123 ", "lat": 44.881, "lon": -93.221, "alt_baro": 34000, "gs": 432.5, "track": 88.2, "seen_pos": 1.2, "messages": 500, "rssi": -12.3 },
+            { "hex": "a1b2c3", "flight": "AAL123 ", "lat": 44.881, "lon": -93.221, "alt_baro": 34000, "gs": 432.5, "track": 88.2, "seen_pos": 1.2, "messages": 500, "rssi": -12.3, "squawk": "7700", "emergency": "general" },
             { "hex": "bad", "lat": 10, "lon": 10 },
             { "hex": "d4e5f6", "lat": 999, "lon": -93.1 }
           ]
@@ -44,12 +44,89 @@ public class Dump1090NetworkImportManagerTests
         Assert.Equal(SourceState.Online, status.State);
         Assert.Equal(1, status.AcceptedRecords);
         Assert.Equal(2, status.RejectedRecords);
-        Assert.Contains(tracks, track => track.AircraftIdentifier == "A1B2C3" && track.Callsign == "AAL123" && track.SourceType == "Imported ADS-B/dump1090 (network)");
+        Assert.Contains(tracks, track => track.AircraftIdentifier == "A1B2C3" && track.Callsign == "AAL123" && track.SourceType == "Imported ADS-B/dump1090 (network)"
+            && track.Squawk == "7700" && track.Emergency == "general");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_SCHEMA_MISMATCH");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_ADSB_INVALID_POSITION");
 
         await manager.DisconnectAsync();
         Assert.Equal(SourceState.Offline, manager.GetStatus().State);
+    }
+
+    [Fact]
+    public async Task Emergency_squawks_alert_even_without_a_usable_position()
+    {
+        // No position at all, and a position too old to use: neither makes a track, but both squawk.
+        const string payload = """
+        {
+          "now": 0,
+          "aircraft": [
+            { "hex": "a1b2c3", "flight": "NOPOS1", "alt_baro": 9000, "seen": 0.4, "squawk": "7700" },
+            { "hex": "d4e5f6", "flight": "OLDPOS", "lat": 44.1, "lon": -93.1, "seen_pos": 1200, "seen": 0.8, "squawk": "7500" }
+          ]
+        }
+        """;
+
+        var clock = new TestClock();
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        using var monitor = new AeroHub.Infrastructure.Alerts.AircraftAlertMonitor(clock, trackStore);
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler(payload)), clock, trackStore, new NullAircraftRegistryLookup(), alertMonitor: monitor);
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.50.146", 8080, "/data/aircraft.json", 3600));
+
+        for (var i = 0; i < 50 && manager.GetStatus().LastPolledAtUtc is null; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await manager.DisconnectAsync();
+
+        Assert.Empty(trackStore.GetCurrentTracks());
+        var alerts = monitor.GetAlerts();
+        var noPosition = Assert.Single(alerts, alert => alert.AircraftIdentifier == "A1B2C3");
+        Assert.Equal("emergency", noPosition.Kind);
+        Assert.Equal("NOPOS1", noPosition.Callsign);
+        Assert.Null(noPosition.Latitude);
+        var stalePosition = Assert.Single(alerts, alert => alert.AircraftIdentifier == "D4E5F6");
+        Assert.Equal("unlawful-interference", stalePosition.Kind);
+        Assert.Null(stalePosition.Latitude);
+    }
+
+    [Fact]
+    public async Task A_new_position_with_a_new_squawk_is_one_track_update()
+    {
+        const string payload = """
+        {
+          "now": 0,
+          "aircraft": [
+            { "hex": "a1b2c3", "flight": "AAL123", "lat": 44.2, "lon": -93.2, "seen_pos": 0.2, "seen": 0.2, "squawk": "7700" }
+          ]
+        }
+        """;
+
+        var clock = new TestClock();
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        trackStore.Upsert(FeederTestTracks.Create("A1B2C3", clock.UtcNow.AddSeconds(-10), "AAL123") with { Squawk = "1200" });
+        using var monitor = new AeroHub.Infrastructure.Alerts.AircraftAlertMonitor(clock, trackStore);
+        var updates = new List<AircraftTrackSnapshot>();
+        trackStore.TrackUpdated += (_, track) => updates.Add(track);
+        var manager = new Dump1090NetworkImportManager(
+            new StubHttpClientFactory(new StubHttpMessageHandler(payload)), clock, trackStore, new NullAircraftRegistryLookup(), alertMonitor: monitor);
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("192.168.50.146", 8080, "/data/aircraft.json", 3600));
+
+        for (var i = 0; i < 50 && manager.GetStatus().LastPolledAtUtc is null; i++)
+        {
+            await Task.Delay(20);
+        }
+
+        await manager.DisconnectAsync();
+
+        var update = Assert.Single(updates);
+        Assert.Equal("7700", update.Squawk);
+        Assert.Equal(44.2, update.Latitude);
+        Assert.Equal("emergency", Assert.Single(monitor.GetAlerts()).Kind);
     }
 
     [Theory]
@@ -160,6 +237,58 @@ public class Dump1090NetworkImportManagerTests
             SettingsChanged?.Invoke(this, _settings);
             return _settings;
         }
+    }
+
+    [Fact]
+    public async Task An_unchanged_file_is_one_track_point_however_late_each_poll_lands()
+    {
+        var start = DateTimeOffset.UtcNow;
+
+        // Each poll is read a little later than the last, as on a real network; the file's
+        // "now" (when dump1090 wrote it) and the position's age stay the same.
+        var payload = $$"""
+        { "now": {{start.ToUnixTimeMilliseconds() / 1000.0}}, "aircraft": [ { "hex": "a1b2c3", "lat": 44.8, "lon": -93.2, "seen_pos": 0.5 } ] }
+        """;
+        var clock = new SteppingClock(start);
+        var trackStore = new InMemoryAircraftTrackStore(clock);
+        var updates = 0;
+        trackStore.TrackUpdated += (_, _) => Interlocked.Increment(ref updates);
+        var handler = new CountingHandler(payload);
+        var manager = new Dump1090NetworkImportManager(new StubHttpClientFactory(handler), clock, trackStore, new NullAircraftRegistryLookup());
+
+        await manager.ConnectAsync(new Dump1090ConnectionRequest("127.0.0.1", 8080, "/data/aircraft.json", 1));
+
+        for (var i = 0; i < 100 && handler.Requests < 3; i++)
+        {
+            await Task.Delay(50);
+        }
+
+        await manager.DisconnectAsync();
+        Assert.True(handler.Requests >= 3);
+        Assert.Equal(1, updates);
+    }
+
+    private sealed class CountingHandler(string jsonPayload) : HttpMessageHandler
+    {
+        private int _requests;
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(jsonPayload, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private sealed class SteppingClock(DateTimeOffset start) : IClock
+    {
+        private long _reads;
+
+        public DateTimeOffset UtcNow => start + TimeSpan.FromMilliseconds(300 * Interlocked.Increment(ref _reads));
     }
 
     private sealed class ThrowingTrackStore : IAircraftTrackStore

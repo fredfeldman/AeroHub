@@ -5,6 +5,7 @@ using AeroHub.Api.Services;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
+using AeroHub.Infrastructure.Alerts;
 using AeroHub.Infrastructure.Imports;
 using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json.Serialization;
@@ -43,6 +44,7 @@ builder.Services.AddSingleton<IMessageBus, InMemoryMessageBus>();
 builder.Services.AddSingleton<IAcarsMessageParser, AcarsMessageParser>();
 builder.Services.AddSingleton<IFixtureReplayService, FixtureReplayService>();
 builder.Services.AddSingleton<IAircraftTrackStore, InMemoryAircraftTrackStore>();
+builder.Services.AddSingleton<IAircraftAlertMonitor, AircraftAlertMonitor>();
 builder.Services.AddSingleton<IRemoteIdObservationStore, InMemoryRemoteIdObservationStore>();
 builder.Services.AddSingleton<IAircraftRegistryLookup, AircraftRegistryLookup>();
 builder.Services.AddSingleton<ISondeTrackStore, InMemorySondeTrackStore>();
@@ -50,9 +52,10 @@ builder.Services.AddSingleton<INavaidService, StaticNavaidService>();
 builder.Services.AddHttpClient("planespotters", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+    // Say honestly what is asking rather than posing as a browser from their own site.
+    var version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    client.DefaultRequestHeaders.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("AeroHub", version));
     client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-    client.DefaultRequestHeaders.Referrer = new Uri("https://www.planespotters.net/");
 });
 builder.Services.AddSingleton<IAircraftPhotoLookup, PlanespottersPhotoLookup>();
 builder.Services.AddSingleton<IImportManager, FileNdjsonImportManager>();
@@ -117,6 +120,7 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "sbs-feeder",
             "external-decoder-processes",
             "import-file-upload",
+            "aircraft-emergency-alerts",
             "decoder-settings-persistence"
         ]))
 .WithName("GetHealth")
@@ -193,13 +197,23 @@ app.MapGet("/api/aircraft", (IAircraftTrackStore aircraftTrackStore) =>
 .WithName("GetAircraftTracks")
 .WithOpenApi();
 
+app.MapGet("/api/alerts", (IAircraftAlertMonitor alertMonitor) =>
+    alertMonitor.GetAlerts())
+.WithName("GetAircraftAlerts")
+.WithOpenApi();
+
 app.MapGet("/api/remote-id/observations", (IRemoteIdObservationStore observationStore, int limit = 100) =>
     observationStore.GetRecent(limit))
 .WithName("GetRemoteIdObservations")
 .WithOpenApi();
 
-app.MapGet("/api/aircraft/{aircraftIdentifier}/history", (string aircraftIdentifier, IRecordStore recordStore, int limit = 300) =>
-    recordStore.GetPositionHistory(aircraftIdentifier, limit))
+app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, CancellationToken cancellationToken, int limit = 300) =>
+{
+    // Positions are saved in the background; include the ones still queued, but don't keep the
+    // console waiting on a long backlog: past the timeout, return what is already saved.
+    await TrackFlush.TryAsync(aircraftTrackStore, TrackFlush.HistoryTimeout, cancellationToken);
+    return recordStore.GetPositionHistory(aircraftIdentifier, limit);
+})
 .WithName("GetAircraftPositionHistory")
 .WithOpenApi();
 
@@ -381,8 +395,11 @@ app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IClock cl
 .WithName("ApplyStorageRetention")
 .WithOpenApi();
 
-app.MapPost("/api/storage/export", (IRecordStore recordStore, IClock clock, string exportName = "manual-snapshot") =>
-    recordStore.ExportSnapshot(exportName, clock.UtcNow))
+app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IClock clock, CancellationToken cancellationToken, string exportName = "manual-snapshot") =>
+{
+    await TrackFlush.TryAsync(aircraftTrackStore, TrackFlush.ExportTimeout, cancellationToken);
+    return recordStore.ExportSnapshot(exportName, clock.UtcNow);
+})
 .WithName("ExportStorageSnapshot")
 .WithOpenApi();
 

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using AeroHub.Contracts;
 using AeroHub.Core;
 using AeroHub.Decoders.Acars;
+using AeroHub.Infrastructure.ExternalDecoders;
 using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Infrastructure;
@@ -32,6 +33,8 @@ public sealed class FileNdjsonImportManager(
     public const string RadioSondeImportId = "local-radiosonde-json";
 
     private const int MaximumDiagnostics = 200;
+    private const int MaximumDiagnosticsListedPerRun = 50;
+    private const int ProgressEveryLines = 5000;
 
     private static readonly IReadOnlyDictionary<string, ImportSourceDefinition> Sources = new[]
     {
@@ -210,9 +213,14 @@ public sealed class FileNdjsonImportManager(
         var importedAtUtc = clock.UtcNow;
         var accepted = 0;
         var rejected = 0;
+        var noteworthy = 0; // rejections and records kept with a warning
         var lineNumber = 0;
 
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        // An over-long line is cut at one character past the limit as it is read (and then
+        // rejected), so an upload with no newlines is never held as one huge string.
+        var lines = new BoundedLineReader(reader, ImportRules.MaximumRecordBytes);
+
+        while (await lines.ReadLineAsync(cancellationToken) is { } line)
         {
             lineNumber++;
 
@@ -226,6 +234,9 @@ public sealed class FileNdjsonImportManager(
                 ? ImportOutcome.Reject("IMPORT_RECORD_OVERSIZED", $"{mapper.RecordLabel} exceeded the maximum size and was quarantined.")
                 : await DeserializeAndMapAsync(line, mapper, context, cancellationToken);
 
+            // One diagnostic per accepted line would mean a database write and a hub event for
+            // every record of a large upload, and push the real warnings out of the list. Only
+            // rejections are listed (the first few per run), then one summary for the run.
             if (outcome.Accepted)
             {
                 accepted++;
@@ -235,8 +246,34 @@ public sealed class FileNdjsonImportManager(
                 rejected++;
             }
 
-            AddDiagnostic(source.Id, outcome.Severity, outcome.Code, outcome.Message, context.RawReference);
+            // Rejections, and records kept with a warning, are worth reading; plain accepts aren't.
+            if (outcome.Code != ImportOutcome.AcceptedCode)
+            {
+                if (noteworthy < MaximumDiagnosticsListedPerRun)
+                {
+                    AddDiagnostic(source.Id, outcome.Severity, outcome.Code, outcome.Message, context.RawReference);
+                }
+
+                noteworthy++;
+            }
+
+            if (lineNumber % ProgressEveryLines == 0)
+            {
+                SetState(source.Id, SourceState.Starting, accepted, rejected, null);
+            }
         }
+
+        if (noteworthy > MaximumDiagnosticsListedPerRun)
+        {
+            AddDiagnostic(source.Id, "Warning", "IMPORT_DIAGNOSTICS_NOT_LISTED", $"{noteworthy - MaximumDiagnosticsListedPerRun} more record(s) were quarantined or kept with a warning; only the first {MaximumDiagnosticsListedPerRun} are listed.", origin);
+        }
+
+        AddDiagnostic(
+            source.Id,
+            rejected == 0 ? "Info" : "Warning",
+            ImportOutcome.RunCompletedCode,
+            $"Imported {accepted} of {accepted + rejected} record(s) from {origin}; {rejected} quarantined.",
+            origin);
 
         SetState(source.Id, SourceState.Online, accepted, rejected, rejected == 0 ? null : $"{rejected} record(s) quarantined");
         return new ImportReplayResult(source.Id, source.SourceFormat, accepted, rejected, importedAtUtc);

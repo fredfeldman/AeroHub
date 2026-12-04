@@ -17,6 +17,7 @@ public sealed class JsonlRecordStore : IRecordStore
     private readonly string _positionPath;
     private readonly string _sondeTrackPath;
     private readonly string _sondePositionPath;
+    private readonly string _alertPath;
     private readonly List<NormalizedAviationMessage> _messages = [];
     private readonly Dictionary<string, AircraftTrackSnapshot> _tracks = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ImportDiagnostic> _diagnostics = [];
@@ -24,6 +25,7 @@ public sealed class JsonlRecordStore : IRecordStore
     private readonly Dictionary<string, SondeTelemetrySnapshot> _sondeTracks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<SondePositionSample>> _sondePositions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _messageIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<AircraftAlert> _alerts = [];
 
     public JsonlRecordStore()
         : this(Path.Combine(AppContext.BaseDirectory, "data", "store"))
@@ -39,6 +41,7 @@ public sealed class JsonlRecordStore : IRecordStore
         _positionPath = Path.Combine(_rootPath, "aircraft-positions.jsonl");
         _sondeTrackPath = Path.Combine(_rootPath, "sonde-tracks.jsonl");
         _sondePositionPath = Path.Combine(_rootPath, "sonde-positions.jsonl");
+        _alertPath = Path.Combine(_rootPath, "aircraft-alerts.jsonl");
         _jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         _jsonOptions.Converters.Add(new JsonStringEnumConverter());
         Directory.CreateDirectory(_rootPath);
@@ -85,7 +88,8 @@ public sealed class JsonlRecordStore : IRecordStore
     {
         lock (_gate)
         {
-            if (_tracks.TryGetValue(track.AircraftIdentifier, out var existing) && existing.UpdatedAtUtc >= track.UpdatedAtUtc)
+            // An equal time is a status-only change (a new squawk at the same position) and replaces the record.
+            if (_tracks.TryGetValue(track.AircraftIdentifier, out var existing) && existing.UpdatedAtUtc > track.UpdatedAtUtc)
             {
                 return false;
             }
@@ -105,6 +109,24 @@ public sealed class JsonlRecordStore : IRecordStore
                 .Where(track => !track.IsStale)
                 .OrderBy(track => track.AircraftIdentifier)
                 .ToArray();
+        }
+    }
+
+    public void SaveAlerts(IReadOnlyList<AircraftAlert> alerts)
+    {
+        lock (_gate)
+        {
+            _alerts.Clear();
+            _alerts.AddRange(alerts);
+            RewriteRecords(_alertPath, _alerts);
+        }
+    }
+
+    public IReadOnlyList<AircraftAlert> GetSavedAlerts()
+    {
+        lock (_gate)
+        {
+            return [.. _alerts];
         }
     }
 
@@ -340,6 +362,7 @@ public sealed class JsonlRecordStore : IRecordStore
         LoadRecords(_messagePath, _messages, message => _messageIds.Add(message.Id));
         LoadRecords<AircraftTrackSnapshot>(_trackPath, null, track => _tracks[track.AircraftIdentifier] = track);
         LoadRecords(_diagnosticPath, _diagnostics);
+        LoadRecords(_alertPath, _alerts);
         LoadRecords<AircraftPositionSample>(_positionPath, null, sample =>
         {
             if (!_positions.TryGetValue(sample.AircraftIdentifier, out var samples))
@@ -387,7 +410,17 @@ public sealed class JsonlRecordStore : IRecordStore
                 continue;
             }
 
-            var record = JsonSerializer.Deserialize<T>(line, _jsonOptions);
+            T? record;
+
+            try
+            {
+                record = JsonSerializer.Deserialize<T>(line, _jsonOptions);
+            }
+            catch (JsonException)
+            {
+                // A crash mid-append leaves a half-written line; skip it rather than refuse to start.
+                continue;
+            }
 
             if (record is null)
             {
@@ -408,7 +441,11 @@ public sealed class JsonlRecordStore : IRecordStore
     private void RewriteRecords<T>(string path, IEnumerable<T> records)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllLines(path, records.Select(record => JsonSerializer.Serialize(record, _jsonOptions)));
+
+        // Written beside the file and swapped in, so a crash mid-write keeps the old copy.
+        var temporaryPath = path + ".tmp";
+        File.WriteAllLines(temporaryPath, records.Select(record => JsonSerializer.Serialize(record, _jsonOptions)));
+        File.Move(temporaryPath, path, overwrite: true);
     }
 
     private long GetBytesUsed()

@@ -54,7 +54,7 @@ public sealed class StaticNavaidService : INavaidService
 
     public IReadOnlyList<NavaidSnapshot> GetNavaids(double? maxDistanceMiles = 200)
     {
-        var limit = maxDistanceMiles ?? 200.0;
+        var limit = maxDistanceMiles is { } requested && !double.IsNaN(requested) ? requested : 200.0;
 
         return _seedNavaids
             .Select(raw =>

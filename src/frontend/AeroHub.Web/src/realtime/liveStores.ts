@@ -1,5 +1,6 @@
 import { createRfStream, type RfStream } from '../features/rf/rfStream.ts'
 import type {
+  AircraftAlert,
   AircraftTrack,
   DecoderSettings,
   Dump1090ConnectionSnapshot,
@@ -30,6 +31,13 @@ export type LiveStores = {
   importDiagnostics: Store<ImportDiagnostic[]>
   streamMetrics: Store<StreamMetrics | null>
   aircraftTracks: Store<AircraftTrack[]>
+  /** Emergency alerts: active ones first, then recently cleared. */
+  alerts: Store<AircraftAlert[]>
+  /**
+   * True once the console holds the backend's alert list (from the startup load or a hub
+   * snapshot), so an active alert missing from it is new and needs announcing.
+   */
+  alertsKnown: Store<boolean>
   remoteIdObservations: Store<RemoteIdObservation[]>
   sondeTracks: Store<SondeTrack[]>
   externalProcesses: Store<ExternalDecoderProcess[]>
@@ -46,6 +54,8 @@ export type LiveStores = {
   rf: RfStream
   /** Operator-set WEFAX invert/slant, reseeded whenever the hub reports decoder state. */
   wefaxControls: Store<WefaxControls>
+  /** WEFAX control requests still in flight; while any are, hub echoes don't reseed the controls. */
+  wefaxControlsPending: Store<number>
   /** Fetched over HTTP rather than pushed, but shared by several panels. */
   operatorDiagnostics: Store<OperatorDiagnostics | null>
   storageSnapshot: Store<StorageSnapshot | null>
@@ -65,6 +75,8 @@ export function createLiveStores(): LiveStores {
     importDiagnostics: createStore<ImportDiagnostic[]>([]),
     streamMetrics: createStore<StreamMetrics | null>(null),
     aircraftTracks: createStore<AircraftTrack[]>([]),
+    alerts: createStore<AircraftAlert[]>([]),
+    alertsKnown: createStore(false),
     remoteIdObservations: createStore<RemoteIdObservation[]>([]),
     sondeTracks: createStore<SondeTrack[]>([]),
     externalProcesses: createStore<ExternalDecoderProcess[]>([]),
@@ -80,6 +92,7 @@ export function createLiveStores(): LiveStores {
     decoderSettings: createStore<DecoderSettings | null>(null),
     rf: createRfStream(),
     wefaxControls: createStore<WefaxControls>({ isInverted: false, slantCorrection: 0 }),
+    wefaxControlsPending: createStore(0),
     operatorDiagnostics: createStore<OperatorDiagnostics | null>(null),
     storageSnapshot: createStore<StorageSnapshot | null>(null),
     navaids: createStore<Navaid[]>([]),

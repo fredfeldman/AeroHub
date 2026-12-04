@@ -24,6 +24,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     private const int MaximumArgumentLength = 2000;
     private const int MaximumOutputLineLength = 64 * 1024;
     private const int DuplicateWindow = 500;
+    private static readonly TimeSpan DuplicateMaxAge = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StableRunTime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan StatePublishInterval = TimeSpan.FromSeconds(1);
     private static readonly HashSet<string> LaunchableDecoders = new(StringComparer.OrdinalIgnoreCase) { "dumphfdl", "dumpvdl2" };
@@ -89,6 +90,12 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     /// <summary>Delay before the first automatic restart; it doubles for each further one.</summary>
     public TimeSpan RestartDelay { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Tests only: lets a .cmd/.bat stand-in run as a decoder. Windows runs batch files through
+    /// cmd.exe, which would interpret the free-form arguments as shell commands.
+    /// </summary>
+    public bool AllowBatchFiles { get; init; }
+
     public IReadOnlyList<ExternalDecoderProcessSnapshot> GetProcesses()
     {
         lock (_gate)
@@ -128,7 +135,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         var executablePath = string.IsNullOrWhiteSpace(request.ExecutablePath) ? current.ExecutablePath ?? current.Id : request.ExecutablePath.Trim();
         var arguments = request.Arguments is null ? current.Arguments ?? string.Empty : request.Arguments.Trim();
         ValidateArguments(arguments);
-        var resolvedPath = ResolveExecutable(current.Id, executablePath);
+        var resolvedPath = ResolveExecutable(current.Id, executablePath, AllowBatchFiles);
         var running = new RunningDecoder(resolvedPath, arguments, executablePath);
 
         lock (_gate)
@@ -153,7 +160,23 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             FramesWithoutMessages = 0,
         });
         PersistSettings(current.Id, executablePath, arguments, autoStart: true);
-        running.Supervisor = Task.Run(() => SuperviseAsync(current.Id, running));
+
+        // A Stop may have removed this run while the state above was being recorded. The
+        // supervisor is only started while the run is still registered, under the same lock
+        // Stop removes it with, so Stop either finds the supervisor to wait for or there is none.
+        lock (_gate)
+        {
+            if (_running.TryGetValue(current.Id, out var registered) && ReferenceEquals(registered, running))
+            {
+                running.Supervisor = Task.Run(() => SuperviseAsync(current.Id, running));
+                return Task.FromResult(GetProcess(current.Id));
+            }
+        }
+
+        // Stopped before it began: undo the "Starting" state and the auto-start that Stop's own
+        // updates may have run ahead of.
+        PersistSettings(current.Id, executablePath, arguments, autoStart: false);
+        SetProcess(GetProcess(current.Id) with { State = SourceState.Offline, ProcessId = null, LastStoppedAtUtc = _clock.UtcNow });
         return Task.FromResult(GetProcess(current.Id));
     }
 
@@ -278,8 +301,18 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     /// checks that it is the decoder it claims to be, so the endpoint can't launch an
     /// arbitrary program.
     /// </summary>
-    public static string ResolveExecutable(string processId, string executablePath)
+    public static string ResolveExecutable(string processId, string executablePath, bool allowBatchFiles = false)
     {
+        // On Windows only a real program: a .cmd/.bat would run through cmd.exe, where the
+        // arguments could chain any other command ("& del ...").
+        if (OperatingSystem.IsWindows()
+            && Path.HasExtension(executablePath)
+            && !Path.GetExtension(executablePath).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            && !(allowBatchFiles && IsBatchFile(executablePath)))
+        {
+            throw new InvalidOperationException($"The executable for {processId} must be a .exe program (got '{Path.GetFileName(executablePath)}').");
+        }
+
         if (executablePath.IndexOfAny(['\r', '\n', '\0']) >= 0)
         {
             throw new InvalidOperationException("The executable path contains invalid characters.");
@@ -299,7 +332,9 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 : throw new InvalidOperationException($"{executablePath} does not exist.");
         }
 
-        var extensions = OperatingSystem.IsWindows() && !Path.HasExtension(executablePath) ? new[] { ".exe", ".cmd", ".bat" } : [string.Empty];
+        var extensions = !OperatingSystem.IsWindows() || Path.HasExtension(executablePath)
+            ? [string.Empty]
+            : allowBatchFiles ? new[] { ".exe", ".cmd", ".bat" } : [".exe"];
 
         foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -316,6 +351,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         throw new InvalidOperationException($"{executablePath} was not found on PATH. Install it or give the full path to the executable.");
     }
+
+    private static bool IsBatchFile(string path) =>
+        Path.GetExtension(path).Equals(".cmd", StringComparison.OrdinalIgnoreCase)
+        || Path.GetExtension(path).Equals(".bat", StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateArguments(string arguments)
     {
@@ -359,22 +398,21 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
             if (restarts > limit)
             {
-                lock (_gate)
-                {
-                    if (_running.TryGetValue(processId, out var registered) && ReferenceEquals(registered, running))
-                    {
-                        _running.Remove(processId);
-                    }
-                }
-
-                SetProcess(GetProcess(processId) with
+                var failed = UpdateProcessIfCurrent(processId, running, current => current with
                 {
                     State = SourceState.Failed,
                     ProcessId = null,
                     RestartCount = limit,
                     LastStoppedAtUtc = _clock.UtcNow,
                     LastError = exitDescription,
-                });
+                }, unregister: true);
+
+                if (!failed)
+                {
+                    // Stopped (and maybe started again) meanwhile: that run owns the state now.
+                    return;
+                }
+
                 AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_RESTART_LIMIT", $"{processId} reached its restart limit. Last exit: {exitDescription}");
 
                 // Don't crash-loop again on every launch of AeroHub; the operator restarts it.
@@ -383,7 +421,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             }
 
             var delay = RestartDelay * Math.Pow(2, restarts - 1);
-            SetProcess(GetProcess(processId) with
+            var degraded = UpdateProcessIfCurrent(processId, running, current => current with
             {
                 State = SourceState.Degraded,
                 ProcessId = null,
@@ -391,6 +429,12 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 LastStoppedAtUtc = _clock.UtcNow,
                 LastError = exitDescription,
             });
+
+            if (!degraded)
+            {
+                return;
+            }
+
             AddDiagnostic(processId, "Warning", "EXTERNAL_DECODER_CRASH", $"{exitDescription} Restarting in {delay.TotalSeconds:0.#} s ({restarts} of {limit}).");
 
             try
@@ -426,7 +470,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             running.Kill();
         }
 
-        SetProcess(GetProcess(processId) with
+        UpdateProcessIfCurrent(processId, running, current => current with
         {
             State = SourceState.Online,
             ProcessId = process.Id,
@@ -437,7 +481,8 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         var stderr = ReadStandardErrorAsync(processId, process);
         var output = new OutputState(
-            new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow),
+            running,
+            new ExternalDecoderImportMapper(_messageBus!, _clock, _acarsMessageParser!, _aircraftTrackStore!, _messageSequence!, processId, nameof(ExternalDecoderProcessManager), DuplicateWindow, DuplicateMaxAge),
             new ImportSourceDefinition(
                 $"live-{processId}",
                 $"{processId} live decoder",
@@ -450,7 +495,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         try
         {
-            while (await process.StandardOutput.ReadLineAsync() is { } line)
+            // Bounded: a decoder printing without newlines must not grow one line without limit.
+            var reader = new BoundedLineReader(process.StandardOutput, MaximumOutputLineLength);
+
+            while (await reader.ReadLineAsync() is { } line)
             {
                 await HandleOutputLineAsync(processId, line, output, token);
             }
@@ -488,7 +536,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         if (converted.Version is { } version && version != output.Version)
         {
             output.Version = version;
-            SetProcess(GetProcess(processId) with { DetectedVersion = $"{processId} {version}" });
+            UpdateProcessIfCurrent(processId, output.Owner, current => current with { DetectedVersion = $"{processId} {version}" });
         }
 
         switch (converted.Kind)
@@ -509,11 +557,42 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
                 break;
             case DumpDecoderLineKind.Message:
                 var context = new ImportRecordContext(output.Source, $"{processId}:stdout", (int)Math.Min(output.LinesRead, int.MaxValue));
-                var outcome = await output.Mapper.MapAsync(converted.Record, context, token);
+                ImportOutcome outcome;
+
+                try
+                {
+                    outcome = await output.Mapper.MapAsync(converted.Record, context, token);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // Saving or publishing one message failed (a full disk, a locked database,
+                    // a throwing subscriber). That frame is lost, but the radio keeps decoding:
+                    // treating it as a crash would kill the decoder and, after a few, turn off
+                    // its auto-start. Reported as the 1st, 10th, 100th... failure.
+                    output.FailedMessages++;
+
+                    if (IsPowerOfTen(output.FailedMessages))
+                    {
+                        AddDiagnostic(processId, "Error", "EXTERNAL_DECODER_MESSAGE_FAILED", $"Could not store or publish a {processId} message: {exception.Message} ({output.FailedMessages} failure(s) so far.)");
+                    }
+
+                    break;
+                }
 
                 if (outcome.Accepted)
                 {
                     output.MessagesPublished++;
+                }
+                else if (outcome.Code == ExternalDecoderImportMapper.DuplicateRecordCode)
+                {
+                    // Retransmissions are routine on a live channel: count them, and report the
+                    // 1st, 10th, 100th... rather than every one.
+                    output.DuplicateFrames++;
+
+                    if (IsPowerOfTen(output.DuplicateFrames))
+                    {
+                        AddDiagnostic(processId, "Info", outcome.Code, $"{outcome.Message} ({output.DuplicateFrames} duplicate frame(s) so far.)");
+                    }
                 }
                 else
                 {
@@ -549,7 +628,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     private void PublishCounters(string processId, OutputState output)
     {
         output.Dirty = false;
-        SetProcess(GetProcess(processId) with
+        UpdateProcessIfCurrent(processId, output.Owner, current => current with
         {
             LinesRead = output.LinesRead,
             MessagesPublished = output.MessagesPublished,
@@ -558,12 +637,49 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         });
     }
 
+    /// <summary>
+    /// Applies a supervisor's update only while that run is still the registered one. After a
+    /// stop that timed out, the old supervisor can still be winding down while a new run has
+    /// started; its late updates must not overwrite the new run's state.
+    /// </summary>
+    private bool UpdateProcessIfCurrent(
+        string processId,
+        RunningDecoder running,
+        Func<ExternalDecoderProcessSnapshot, ExternalDecoderProcessSnapshot> update,
+        bool unregister = false)
+    {
+        ExternalDecoderProcessSnapshot updated;
+
+        lock (_gate)
+        {
+            if (!_running.TryGetValue(processId, out var registered) || !ReferenceEquals(registered, running))
+            {
+                return false;
+            }
+
+            if (unregister)
+            {
+                _running.Remove(processId);
+            }
+
+            updated = update(_processes[processId]);
+            _processes[processId] = updated;
+        }
+
+        ProcessStateChanged?.Invoke(this, updated);
+        return true;
+    }
+
     private async Task<string?> ReadStandardErrorAsync(string processId, Process process)
     {
         string? lastLine = null;
         var reported = 0;
 
-        while (await process.StandardError.ReadLineAsync() is { } line)
+        // At most about 1 KB of a line is held, so a decoder that writes progress with bare
+        // carriage returns, or never ends a line, can't grow one string without limit.
+        var reader = new BoundedLineReader(process.StandardError, 1024);
+
+        while (await reader.ReadLineAsync() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line))
             {
@@ -698,8 +814,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         }
     }
 
-    private sealed class OutputState(ExternalDecoderImportMapper mapper, ImportSourceDefinition source)
+    private sealed class OutputState(RunningDecoder owner, ExternalDecoderImportMapper mapper, ImportSourceDefinition source)
     {
+        public RunningDecoder Owner { get; } = owner;
+
         public ExternalDecoderImportMapper Mapper { get; } = mapper;
 
         public ImportSourceDefinition Source { get; } = source;
@@ -715,6 +833,10 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         public long FramesWithoutMessages { get; set; }
 
         public long MalformedLines { get; set; }
+
+        public long DuplicateFrames { get; set; }
+
+        public long FailedMessages { get; set; }
 
         public DateTimeOffset? LastOutputAtUtc { get; set; }
     }

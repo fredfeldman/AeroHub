@@ -3,10 +3,18 @@ using AeroHub.Core;
 
 namespace AeroHub.Infrastructure;
 
-public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recordStore = null, ISettingsStore? settingsStore = null) : IAircraftTrackStore
+public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recordStore = null, ISettingsStore? settingsStore = null) : IAircraftTrackStore, IDisposable
 {
     private readonly object _gate = new();
+
+    // Saves happen off the lock: with a slow disk, 2-3 commits per update held up every
+    // receiver behind this lock.
+    private readonly TrackPersistenceWriter? _writer = recordStore is null ? null : new TrackPersistenceWriter(recordStore);
     private readonly Dictionary<string, AircraftTrackSnapshot> _tracks = new(StringComparer.OrdinalIgnoreCase);
+
+    // When each track's squawk/emergency was last heard: a position can be older than the
+    // squawk that came with it, so the track's own time doesn't say how fresh its status is.
+    private readonly Dictionary<string, DateTimeOffset> _statusHeardAt = new(StringComparer.OrdinalIgnoreCase);
     private bool _hydrated;
     private int _upsertsSincePrune;
 
@@ -50,28 +58,97 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
                 }
 
                 track = MergeRemoteIdMetadata(existing, track);
+
+                // Sources such as ACARS don't report the squawk; keep the last one a receiver
+                // reported rather than wiping an emergency off the map and the SBS feed. Not from
+                // a stale track, though: an aircraft back after hours isn't still squawking 7700.
+                if (track.Squawk is null && track.Emergency is null && track.UpdatedAtUtc - existing.UpdatedAtUtc <= StaleAfter)
+                {
+                    track = track with { Squawk = existing.Squawk, Emergency = existing.Emergency };
+                }
+                else if (_statusHeardAt.TryGetValue(track.AircraftIdentifier, out var statusHeardAt) && statusHeardAt > track.UpdatedAtUtc)
+                {
+                    // A newer status report already arrived on its own; this position's is older.
+                    track = track with { Squawk = existing.Squawk, Emergency = existing.Emergency };
+                }
+                else if (track.Squawk is not null || track.Emergency is not null)
+                {
+                    _statusHeardAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
+                }
+            }
+            else if (track.Squawk is not null || track.Emergency is not null)
+            {
+                _statusHeardAt[track.AircraftIdentifier] = track.UpdatedAtUtc;
             }
 
-            normalized = ApplyStaleState(track);
+            normalized = ApplyStaleState(track) with { StatusHeardAtUtc = StatusHeardAfter(track.AircraftIdentifier, track.UpdatedAtUtc) };
             _tracks[track.AircraftIdentifier] = normalized;
-            recordStore?.SaveTrack(normalized);
 
-            if (normalized.Latitude is { } latitude && normalized.Longitude is { } longitude)
-            {
-                recordStore?.SavePosition(new AircraftPositionSample(
+            // Queued under the lock so each aircraft's writes keep their order.
+            _writer?.Enqueue(normalized, normalized.Latitude is { } latitude && normalized.Longitude is { } longitude
+                ? new AircraftPositionSample(
                     normalized.AircraftIdentifier,
                     normalized.UpdatedAtUtc,
                     latitude,
                     longitude,
                     normalized.AltitudeFeet,
                     normalized.GroundSpeedKnots,
-                    normalized.TrackDegrees));
-            }
+                    normalized.TrackDegrees)
+                : null);
         }
 
         TrackUpdated?.Invoke(this, normalized);
         return true;
     }
+
+    public bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency, DateTimeOffset? heardAtUtc = null)
+    {
+        if (squawk is null && emergency is null)
+        {
+            return false;
+        }
+
+        AircraftTrackSnapshot updated;
+
+        lock (_gate)
+        {
+            EnsureHydrated();
+
+            if (!_tracks.TryGetValue(aircraftIdentifier, out var existing)
+                || clock.UtcNow - existing.UpdatedAtUtc > StaleAfter
+                || (existing.Squawk == squawk && existing.Emergency == emergency))
+            {
+                return false;
+            }
+
+            var lastHeard = _statusHeardAt.TryGetValue(aircraftIdentifier, out var heard) ? heard : existing.UpdatedAtUtc;
+
+            if (heardAtUtc is { } reportHeard)
+            {
+                if (reportHeard < lastHeard)
+                {
+                    return false;
+                }
+
+                _statusHeardAt[aircraftIdentifier] = reportHeard;
+            }
+
+            // The position and its time stay as they were; only the status is newer.
+            updated = existing with { Squawk = squawk, Emergency = emergency, StatusHeardAtUtc = StatusHeardAfter(aircraftIdentifier, existing.UpdatedAtUtc) };
+            _tracks[aircraftIdentifier] = updated;
+
+            // Saved too, so a restart doesn't bring back the old squawk (and an ended emergency).
+            _writer?.Enqueue(updated, null);
+        }
+
+        TrackUpdated?.Invoke(this, updated);
+        return true;
+    }
+
+    public Task FlushAsync() => _writer?.FlushAsync() ?? Task.CompletedTask;
+
+    /// <summary>Saves whatever is still queued before the app exits.</summary>
+    public void Dispose() => _writer?.Dispose();
 
     private static AircraftTrackSnapshot MergeRemoteIdMetadata(AircraftTrackSnapshot existing, AircraftTrackSnapshot incoming)
     {
@@ -117,6 +194,11 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             if (!_tracks.TryGetValue(persisted.AircraftIdentifier, out var existing) || existing.UpdatedAtUtc < persisted.UpdatedAtUtc)
             {
                 _tracks[persisted.AircraftIdentifier] = persisted;
+
+                if (persisted.StatusHeardAtUtc is { } statusHeardAt)
+                {
+                    _statusHeardAt[persisted.AircraftIdentifier] = statusHeardAt;
+                }
             }
         }
     }
@@ -130,7 +212,14 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
         foreach (var identifier in _tracks.Where(pair => pair.Value.UpdatedAtUtc < cutoff).Select(pair => pair.Key).ToArray())
         {
             _tracks.Remove(identifier);
+            _statusHeardAt.Remove(identifier);
         }
+    }
+
+    /// <summary>The status's own time, when it is newer than the track's position.</summary>
+    private DateTimeOffset? StatusHeardAfter(string aircraftIdentifier, DateTimeOffset updatedAtUtc)
+    {
+        return _statusHeardAt.TryGetValue(aircraftIdentifier, out var heardAt) && heardAt > updatedAtUtc ? heardAt : null;
     }
 
     private AircraftTrackSnapshot ApplyStaleState(AircraftTrackSnapshot track)

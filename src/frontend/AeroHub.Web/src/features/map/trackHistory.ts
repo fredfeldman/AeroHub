@@ -1,6 +1,6 @@
 import L from 'leaflet'
 
-const MAX_TRACK_HISTORY_POINTS = 300
+export const MAX_TRACK_HISTORY_POINTS = 300
 
 const MINIMUM_TRACK_HISTORY_POINT_METERS = 25
 

@@ -28,9 +28,28 @@ public class ImportUploadTests
         Assert.Equal(1, result.AcceptedRecords);
         Assert.Equal(1, result.RejectedRecords);
         Assert.Single(messageBus.GetRecent(10));
-        Assert.Contains(diagnostics, diagnostic => diagnostic.RawReference == "upload:capture.ndjson:1");
+        // Accepted lines don't each get a diagnostic; the run gets one summary.
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Code == "IMPORT_RECORD_ACCEPTED");
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_RUN_COMPLETED" && diagnostic.RawReference == "upload:capture.ndjson");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_JSON_INVALID" && diagnostic.RawReference == "upload:capture.ndjson:3");
         Assert.Equal(SourceState.Online, manager.GetImports().Single(import => import.Id == "local-acars-ndjson").State);
+    }
+
+    [Fact]
+    public async Task A_large_upload_lists_only_the_first_rejections_and_a_summary()
+    {
+        var manager = new FileNdjsonImportManager(new InMemoryMessageBus(), new TestClock(), new AcarsMessageParser(), new InMemoryAircraftTrackStore(new TestClock()), new NullAircraftRegistryLookup());
+        var diagnostics = new List<ImportDiagnostic>();
+        manager.DiagnosticReceived += (_, diagnostic) => diagnostics.Add(diagnostic);
+        var lines = string.Join("\n", Enumerable.Range(0, 500).Select(_ => "not json"));
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes(lines));
+
+        var result = await manager.ImportFileAsync("local-acars-ndjson", content, "bad.ndjson");
+
+        Assert.Equal(500, result.RejectedRecords);
+        Assert.Equal(50, diagnostics.Count(diagnostic => diagnostic.Code == "IMPORT_JSON_INVALID"));
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_DIAGNOSTICS_NOT_LISTED" && diagnostic.Message.StartsWith("450 more"));
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_RUN_COMPLETED");
     }
 
     [Theory]

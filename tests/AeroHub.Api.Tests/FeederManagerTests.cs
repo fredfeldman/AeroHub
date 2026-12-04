@@ -27,6 +27,29 @@ public class SbsFormatterTests
     }
 
     [Fact]
+    public void A_squawk_adds_a_surveillance_line_and_an_emergency_sets_the_flag()
+    {
+        var normal = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt) with { Squawk = "1200" }, UpdatedAt);
+        var emergency = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt) with { Squawk = "7700" }, UpdatedAt);
+
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:05:06.789,2026/12/03,14:05:06.789,,,,,,,,1200,0,0,0,0\r\n", normal[^1]);
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:05:06.789,2026/12/03,14:05:06.789,,,,,,,,7700,0,-1,0,0\r\n", emergency[^1]);
+        Assert.All(emergency, line => Assert.EndsWith(",0,-1,0,0\r\n", line));
+        Assert.All(emergency, line => Assert.Equal(22, line.TrimEnd().Split(',').Length));
+    }
+
+    [Fact]
+    public void A_status_only_update_sends_just_the_squawk_line_stamped_now()
+    {
+        var heardAt = UpdatedAt.AddMinutes(2);
+
+        var lines = SbsFormatter.FormatTrack(FeederTestTracks.Create("A1B2C3", UpdatedAt, callsign: "AAL123") with { Squawk = "7600" }, heardAt, statusOnly: true);
+
+        var line = Assert.Single(lines);
+        Assert.Equal("MSG,6,1,1,A1B2C3,1,2026/12/03,14:07:06.789,2026/12/03,14:07:06.789,,,,,,,,7600,0,-1,0,0\r\n", line);
+    }
+
+    [Fact]
     public void Lines_stay_valid_csv_under_a_comma_decimal_culture()
     {
         var original = CultureInfo.CurrentCulture;
@@ -90,6 +113,26 @@ public sealed class FeederManagerTests : IDisposable
 
         var stopped = await _manager.StopFeederAsync(FeederManager.SbsServerId);
         Assert.Equal(SourceState.Offline, stopped.State);
+    }
+
+    [Fact]
+    public async Task A_reader_connecting_after_the_last_position_gets_only_the_squawk_when_it_changes()
+    {
+        // The position is heard while no feeder runs; then a reader connects and the squawk changes.
+        Assert.True(_tracks.Upsert(FeederTestTracks.Create("A1B2C3", DateTimeOffset.UtcNow, callsign: "AAL123") with { Squawk = "1200" }));
+
+        var port = FakeRtlTcpServer.FreePort();
+        await _manager.StartFeederAsync(new FeederStartRequest(FeederManager.SbsServerId, "127.0.0.1", port));
+        using var reader = new TcpClient();
+        await reader.ConnectAsync(IPAddress.Loopback, port);
+        await WaitUntil(() => _manager.GetDiagnostics(20).Any(diagnostic => diagnostic.Code == "FEEDER_CLIENT_CONNECTED"));
+
+        Assert.True(_tracks.UpdateStatus("A1B2C3", "7600", null));
+        var received = await ReadLinesAsync(reader, 1);
+
+        Assert.StartsWith("MSG,6,1,1,A1B2C3,", received[0]);
+        Assert.Contains(",7600,", received[0]);
+        await WaitUntil(() => Feeder(FeederManager.SbsServerId) is { FramesSent: 1 });
     }
 
     [Fact]

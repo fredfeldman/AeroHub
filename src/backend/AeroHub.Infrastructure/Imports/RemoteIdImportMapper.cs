@@ -16,6 +16,10 @@ public sealed class RemoteIdImportMapper(
     private const double MetersPerSecondToKnots = 1.943844;
     private readonly HashSet<string> _seenObservationIds = new(StringComparer.OrdinalIgnoreCase);
 
+    // One mapper per import run. An observation without its own id is named by line number,
+    // so the run id keeps line 1 of today's upload apart from line 1 of yesterday's.
+    private readonly string _runId = Guid.NewGuid().ToString("N")[..12];
+
     public string RecordLabel => "Remote ID record";
 
     public ValueTask<ImportOutcome> MapAsync(RemoteIdDroneImportRecord? record, ImportRecordContext context, CancellationToken cancellationToken)
@@ -61,7 +65,7 @@ public sealed class RemoteIdImportMapper(
         }
 
         var updatedAtUtc = record.OriginalTimestampUtc?.ToUniversalTime()
-            ?? receivedAtUtc - TimeSpan.FromSeconds(Math.Max(0, record.SeenSeconds ?? 0));
+            ?? receivedAtUtc - ReportedAge.FromSeconds(record.SeenSeconds);
         var operationType = string.IsNullOrWhiteSpace(record.OperationType) ? null : record.OperationType.Trim();
         var serialNumber = string.IsNullOrWhiteSpace(record.SerialNumber) ? null : record.SerialNumber.Trim();
         var provenance = new IngestionProvenance(
@@ -76,7 +80,7 @@ public sealed class RemoteIdImportMapper(
             receivedAtUtc,
             context.RawReference);
 
-        remoteIdObservationStore?.Add(CreateObservation(record, context, uasId, observationId, messageType, operationType, receivedAtUtc, provenance));
+        remoteIdObservationStore?.Add(CreateObservation(record, context, uasId, observationId, messageType, operationType, receivedAtUtc, provenance, _runId));
 
         if (!hasPosition)
         {
@@ -98,8 +102,9 @@ public sealed class RemoteIdImportMapper(
         string messageType,
         string? operationType,
         DateTimeOffset receivedAtUtc,
-        IngestionProvenance provenance) => new(
-            $"{context.ImportId}:{observationId ?? context.LineNumber.ToString(CultureInfo.InvariantCulture)}",
+        IngestionProvenance provenance,
+        string runId) => new(
+            $"{context.ImportId}:{observationId ?? $"{runId}-{context.LineNumber.ToString(CultureInfo.InvariantCulture)}"}",
             uasId,
             record.UasIdType,
             record.UaType,

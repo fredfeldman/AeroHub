@@ -22,19 +22,20 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
             warnings.Add(new AviationWarning("ACARS_UNSUPPORTED_CHARACTER", "Payload contains non-printable characters; raw text was preserved.", "Warning"));
         }
 
-        var tokens = TokenExpression().Matches(trimmedPayload).Select(match => match.Value).ToArray();
+        var tokenMatches = TokenExpression().Matches(trimmedPayload);
+        var tokens = tokenMatches.Select(match => match.Value).ToArray();
         var label = tokens.Length > 0 && IsLabel(tokens[0]) ? tokens[0].ToUpperInvariant() : null;
 
         if (label is null)
         {
             warnings.Add(new AviationWarning("ACARS_MISSING_LABEL", "Payload does not start with a valid two-character ACARS label.", "Warning"));
-            return CreateMessage(input, null, null, null, "Unknown", ExtractAircraftIdentifier(tokens) ?? input.KnownAircraftIdentifier, ParserConfidence.Unknown, "ACARS message with missing label", rawPayload, trimmedPayload, warnings);
+            return CreateMessage(input, null, null, null, "Unknown", AircraftIdentifier(input, tokens), ParserConfidence.Unknown, "ACARS message with missing label", rawPayload, trimmedPayload, warnings);
         }
 
         var secondToken = tokens.Skip(1).FirstOrDefault();
         var sublabel = IsSublabel(secondToken) ? secondToken : null;
         var preamble = IsPreamble(secondToken) ? secondToken : null;
-        var aircraftIdentifier = ExtractAircraftIdentifier(tokens) ?? input.KnownAircraftIdentifier;
+        var aircraftIdentifier = AircraftIdentifier(input, tokens);
         var profile = Classify(label, sublabel, preamble);
 
         if (profile.Warning is not null)
@@ -43,7 +44,8 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
         }
 
         var summary = BuildSummary(label, sublabel, preamble, profile.Category, aircraftIdentifier, profile.Confidence);
-        var unconsumedText = tokens.Length > 1 ? trimmedPayload[trimmedPayload.IndexOf(tokens[1], StringComparison.Ordinal)..] : null;
+        // From where the second token starts (searching for its text could match inside the label).
+        var unconsumedText = tokens.Length > 1 ? trimmedPayload[tokenMatches[1].Index..] : null;
 
         return CreateMessage(input, label, sublabel, preamble, profile.Category, aircraftIdentifier, profile.Confidence, summary, rawPayload, unconsumedText, warnings);
     }
@@ -117,6 +119,16 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
         return token is { Length: >= 2 } && token[0] == '#';
     }
 
+    /// <summary>
+    /// The aircraft the decoder reported (it read the registration or address from the frame
+    /// header) wins; the payload is only searched when there is none, because free text is
+    /// full of tokens that look like identifiers (times, report values, words like NONE).
+    /// </summary>
+    private static string? AircraftIdentifier(AcarsParserInput input, IEnumerable<string> tokens)
+    {
+        return string.IsNullOrWhiteSpace(input.KnownAircraftIdentifier) ? ExtractAircraftIdentifier(tokens) : input.KnownAircraftIdentifier;
+    }
+
     private static string? ExtractAircraftIdentifier(IEnumerable<string> tokens)
     {
         return tokens.FirstOrDefault(token => RegistrationExpression().IsMatch(token) || IcaoExpression().IsMatch(token));
@@ -130,9 +142,11 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
     [GeneratedRegex("\\S+")]
     private static partial Regex TokenExpression();
 
-    [GeneratedRegex("^N[A-Z0-9]{2,5}$", RegexOptions.IgnoreCase)]
+    // A US N-number: N, a non-zero digit, up to four more digits, then at most two letters (no I or O).
+    [GeneratedRegex("^N(?=.{1,5}$)[1-9][0-9]{0,4}[A-HJ-NP-Z]{0,2}$", RegexOptions.IgnoreCase)]
     private static partial Regex RegistrationExpression();
 
-    [GeneratedRegex("^[A-F0-9]{6}$", RegexOptions.IgnoreCase)]
+    // Six hex digits with at least one letter: an all-digit token is far more often a time or a value.
+    [GeneratedRegex("^(?=.*[A-F])[A-F0-9]{6}$", RegexOptions.IgnoreCase)]
     private static partial Regex IcaoExpression();
 }

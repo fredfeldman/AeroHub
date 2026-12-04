@@ -23,13 +23,7 @@ export function buildTracksCsv(tracks: AircraftTrack[]): string {
 
 export function exportTracksAsCsv(tracks: AircraftTrack[]) {
   const csv = buildTracksCsv(tracks)
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `aerohub-aircraft-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), 'csv')
 }
 
 export function exportTracksAsGeoJson(tracks: AircraftTrack[]) {
@@ -58,11 +52,19 @@ export function exportTracksAsGeoJson(tracks: AircraftTrack[]) {
         },
       })),
   }
-  const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/geo+json;charset=utf-8;' })
+  downloadBlob(new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/geo+json;charset=utf-8;' }), 'geojson')
+}
+
+/** How long a download's object URL is kept; long enough for any browser to start reading it. */
+const REVOKE_AFTER_MS = 60_000
+
+function downloadBlob(blob: Blob, extension: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `aerohub-aircraft-${new Date().toISOString().replace(/[:.]/g, '-')}.geojson`
+  link.download = `aerohub-aircraft-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`
   link.click()
-  URL.revokeObjectURL(url)
+  // Firefox and Safari start the download after click() returns; revoking the URL straight
+  // away can cancel it.
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS)
 }

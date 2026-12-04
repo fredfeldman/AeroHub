@@ -75,7 +75,14 @@ public sealed record AircraftTrackSnapshot(
     string? RemoteIdSourceMac = null,
     int? RemoteIdChannel = null,
     double? RemoteIdRssi = null,
-    string? RemoteIdReceiverId = null);
+    string? RemoteIdReceiverId = null,
+    // Mode A code as four octal digits ("7700"), and the ADS-B emergency status as readsb
+    // reports it ("none", "general", "nordo"...). Null when the source doesn't report them.
+    string? Squawk = null,
+    string? Emergency = null,
+    // When the squawk/emergency was heard, if later than UpdatedAtUtc (a status report with no
+    // newer position). Saved with the track so a restart keeps it.
+    DateTimeOffset? StatusHeardAtUtc = null);
 
 public sealed record RemoteIdObservation(
     string Id,

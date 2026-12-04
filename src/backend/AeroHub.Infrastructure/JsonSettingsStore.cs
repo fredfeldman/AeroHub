@@ -112,18 +112,42 @@ public sealed class JsonSettingsStore : ISettingsStore
         File.Copy(_primaryPath, _backupPath, overwrite: true);
     }
 
+    /// <summary>
+    /// Fills in missing sections and drops list entries the services can't use (null, or no
+    /// id). Applied on save and on load, so a bad PUT can't stop the next start and a file
+    /// that already holds one is repaired.
+    /// </summary>
     private static DecoderSettings SanitizeSettings(DecoderSettings input)
     {
         var defaults = new DecoderSettings();
+        var wefax = input.Wefax ?? defaults.Wefax;
+
         return new DecoderSettings(
-            Wefax: input.Wefax ?? defaults.Wefax,
-            Dump1090: input.Dump1090 ?? defaults.Dump1090,
-            Feeders: input.Feeders ?? defaults.Feeders,
-            HardwareSources: input.HardwareSources ?? defaults.HardwareSources,
-            FrequencyProfiles: input.FrequencyProfiles ?? defaults.FrequencyProfiles,
+            Wefax: double.IsFinite(wefax.SlantCorrection) ? wefax : wefax with { SlantCorrection = 0 },
+            Dump1090: input.Dump1090 is { } dump1090
+                ? dump1090 with { JsonPath = string.IsNullOrWhiteSpace(dump1090.JsonPath) ? defaults.Dump1090.JsonPath : dump1090.JsonPath }
+                : defaults.Dump1090,
+            Feeders: Usable(input.Feeders ?? defaults.Feeders, feeder => feeder.FeederId),
+            HardwareSources: Usable(input.HardwareSources ?? defaults.HardwareSources, source => source.SourceId),
+            FrequencyProfiles: Usable(input.FrequencyProfiles ?? defaults.FrequencyProfiles, profile => profile.Id)
+                .Where(profile => !string.IsNullOrWhiteSpace(profile.Name) && double.IsFinite(profile.FrequencyMHz))
+                .Select(profile => profile.Tags is null ? profile with { Tags = [] } : profile with { Tags = [.. profile.Tags.Where(tag => tag is not null)] })
+                .ToArray(),
             StaleTrackTimeoutMinutes: input.StaleTrackTimeoutMinutes > 0 ? input.StaleTrackTimeoutMinutes : 15,
             MinimumConfidenceFilter: string.IsNullOrWhiteSpace(input.MinimumConfidenceFilter) ? "Unknown" : input.MinimumConfidenceFilter,
-            ExternalDecoders: input.ExternalDecoders ?? []
+            ExternalDecoders: Usable(input.ExternalDecoders ?? [], decoder => decoder.ProcessId)
+                .Select(decoder => decoder with { ExecutablePath = decoder.ExecutablePath ?? string.Empty, Arguments = decoder.Arguments ?? string.Empty })
+                .ToArray()
         );
     }
+
+    /// <summary>Non-null entries with an id, one per id (the last wins).</summary>
+    private static T[] Usable<T>(IEnumerable<T?> entries, Func<T, string?> id)
+        where T : class =>
+        entries
+            .OfType<T>()
+            .Where(entry => !string.IsNullOrWhiteSpace(id(entry)))
+            .GroupBy(entry => id(entry)!, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.Last())
+            .ToArray();
 }

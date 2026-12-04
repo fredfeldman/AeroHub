@@ -69,6 +69,21 @@ public interface IAircraftTrackStore
     IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks();
 
     bool Upsert(AircraftTrackSnapshot track);
+
+    /// <summary>
+    /// Sets a known aircraft's squawk and emergency status without a new position, for a
+    /// receiver that hears the squawk while the position is missing or unchanged. False when
+    /// the aircraft has no current track or nothing changed. With <paramref name="heardAtUtc"/>,
+    /// a report older than the status the track already holds is ignored, so a slower second
+    /// receiver can't put back a squawk the aircraft has since changed.
+    /// </summary>
+    bool UpdateStatus(string aircraftIdentifier, string? squawk, string? emergency, DateTimeOffset? heardAtUtc = null) => false;
+
+    /// <summary>
+    /// Completes once every track and position accepted so far is in the record store, for
+    /// reads that go to the store directly (such as an aircraft's saved history).
+    /// </summary>
+    Task FlushAsync() => Task.CompletedTask;
 }
 
 public interface IRemoteIdObservationStore
@@ -139,4 +154,23 @@ public interface IDump1090NetworkImportManager
     Task<Dump1090ConnectionSnapshot> ConnectAsync(Dump1090ConnectionRequest request, CancellationToken cancellationToken = default);
 
     Task<Dump1090ConnectionSnapshot> DisconnectAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>Watches aircraft tracks for emergency squawks and ADS-B emergency status.</summary>
+public interface IAircraftAlertMonitor
+{
+    /// <summary>An aircraft started reporting an emergency (or a different one).</summary>
+    event EventHandler<AircraftAlert>? AlertRaised;
+
+    /// <summary>An active alert ended; the alert carries when and why.</summary>
+    event EventHandler<AircraftAlert>? AlertCleared;
+
+    /// <summary>Active alerts first (newest first), then recently cleared ones.</summary>
+    IReadOnlyList<AircraftAlert> GetAlerts();
+
+    /// <summary>
+    /// A status report that doesn't come through the track store, such as a dump1090 entry
+    /// with no usable position. Track updates are observed automatically.
+    /// </summary>
+    void Observe(AircraftStatusReport report);
 }

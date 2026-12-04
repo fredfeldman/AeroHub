@@ -5,7 +5,11 @@ import { sortHardwareDiagnostics, sortHardwareSources } from '../features/hardwa
 import { sortDiagnostics, sortExternalDiagnostics, sortExternalProcesses } from '../features/imports/sorting.ts'
 import { sortMessages } from '../features/messages/sortMessages.ts'
 import { sortSondeTracks } from '../features/sondes/sorting.ts'
+import { applyAlert, describeAlertAircraft, newlyActiveAlerts, sortAlerts } from '../features/alerts/alerts.ts'
+import { notifyAlertRaised } from '../features/alerts/notifications.ts'
+import { soundAlertRaised } from '../features/alerts/sound.ts'
 import type {
+  AircraftAlert,
   AircraftTrack,
   DecoderSettings,
   Dump1090ConnectionSnapshot,
@@ -31,7 +35,7 @@ import { upsertBy } from './store.ts'
 
 const RECENT_MESSAGES = 25
 const RECENT_DIAGNOSTICS = 25
-const RECENT_REMOTE_ID_OBSERVATIONS = 100
+export const RECENT_REMOTE_ID_OBSERVATIONS = 100
 const WEFAX_LINE_HISTORY = 140
 
 export type HubCallbacks = {
@@ -82,8 +86,12 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
 
   handle<WefaxDecoderState>('wefax.state', (state) => {
     stores.wefaxState.set(state)
-    // A pushed decoder state also reseeds the operator's invert/slant controls.
-    stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
+    // A pushed decoder state also reseeds the operator's invert/slant controls, but not while
+    // the operator is changing them: each slider step's echo would arrive after newer local
+    // steps and make the slider jump back during a drag.
+    if (stores.wefaxControlsPending.get() === 0) {
+      stores.wefaxControls.set({ isInverted: state.isInverted, slantCorrection: state.slantCorrection })
+    }
   })
   handle<WefaxLineBatch>('wefax.lines', (batch) => {
     stores.wefaxState.set(batch.state)
@@ -109,8 +117,76 @@ export function registerHubHandlers(on: (event: string, handler: (payload: never
   handle<FeederDiagnostic>('feeder.diagnostic', (diagnostic) =>
     stores.feederDiagnostics.set((current) => upsertBy(current, diagnostic, byId, sortFeederDiagnostics, RECENT_DIAGNOSTICS)))
 
+  const announceAlert = (alert: AircraftAlert) => {
+    logActivity(stores, `ALERT ${describeAlertAircraft(alert)}: ${alert.description}`)
+    notifyAlertRaised(alert)
+    soundAlertRaised(alert)
+  }
+
+  // Once the console holds the alert list (from the startup load or an earlier snapshot), an
+  // active alert it hasn't seen was raised while it was loading or disconnected, so it still
+  // needs announcing. Without a list (the startup load failed) everything would look new.
+  handle<AircraftAlert[]>('alert.snapshot', (snapshot) => {
+    const missed = stores.alertsKnown.get() ? newlyActiveAlerts(stores.alerts.get(), snapshot) : []
+    stores.alertsKnown.set(true)
+    stores.alerts.set(sortAlerts(snapshot))
+    missed.forEach(announceAlert)
+  })
+  handle<AircraftAlert>('alert.raised', (alert) => {
+    stores.alerts.set((current) => applyAlert(current, alert))
+    announceAlert(alert)
+  })
+  handle<AircraftAlert>('alert.cleared', (alert) => stores.alerts.set((current) => applyAlert(current, alert)))
+
   handle<DecoderSettings>('settings.snapshot', (snapshot) => stores.decoderSettings.set(snapshot))
   handle<DecoderSettings>('settings.updated', (updated) => stores.decoderSettings.set(updated))
+}
+
+/**
+ * Wait before the nth restart (0-based) once SignalR's own reconnect has given up or the first
+ * connect failed: 2 s, 4 s, 8 s, 16 s, then every 30 s until the backend is back.
+ */
+export function restartDelayMs(attempt: number): number {
+  return Math.min(30_000, 2_000 * 2 ** attempt)
+}
+
+/** Hub methods that send a snapshot, in the order a (re)connected console asks for them. Exported for tests. */
+export const SNAPSHOT_REQUESTS: ReadonlyArray<readonly [method: string, ...args: number[]]> = [
+  ['GetAlerts'],
+  ['GetAircraftTracks'],
+  ['GetRecentMessages', 50],
+  ['GetRecentImportDiagnostics', 50],
+  ['GetStreamMetrics'],
+  ['GetRemoteIdObservations', 100],
+  ['GetSondeTracks'],
+  ['GetExternalDecoderProcesses'],
+  ['GetExternalDecoderDiagnostics', 50],
+  ['GetWefaxState'],
+  ['GetHardwareSources'],
+  ['GetHardwareSourceDiagnostics', 50],
+  ['GetDump1090Status'],
+  ['GetDump1090Diagnostics', 50],
+  ['GetFeeders'],
+  ['GetFeederDiagnostics', 50],
+  ['GetSettings'],
+]
+
+/**
+ * Asks for every snapshot, alerts and aircraft first, each request on its own: one failing hub
+ * method must not stop the console catching up on the emergencies it missed. Exported for tests.
+ */
+export async function requestAllSnapshots(invoke: (method: string, ...args: number[]) => Promise<unknown>, isConnected: () => boolean) {
+  for (const [method, ...args] of SNAPSHOT_REQUESTS) {
+    if (!isConnected()) {
+      return
+    }
+
+    try {
+      await invoke(method, ...args)
+    } catch {
+      // That panel keeps its last data until the next reconnect; the rest still refresh.
+    }
+  }
 }
 
 /** Connects to the hub, feeds the stores, and requests snapshots on (re)connect. Returns a disposer. */
@@ -139,27 +215,34 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
   connection.onclose(() => {
     if (!disposed) {
       callbacks.onStateChange(HubConnectionState.Disconnected)
+      logActivity(stores, 'Live updates lost; retrying until the backend is back')
+      scheduleRestart()
     }
   })
 
-  async function requestSnapshots() {
-    await connection.invoke('GetRecentMessages', 50)
-    await connection.invoke('GetRecentImportDiagnostics', 50)
-    await connection.invoke('GetStreamMetrics')
-    await connection.invoke('GetAircraftTracks')
-    await connection.invoke('GetRemoteIdObservations', 100)
-    await connection.invoke('GetSondeTracks')
-    await connection.invoke('GetExternalDecoderProcesses')
-    await connection.invoke('GetExternalDecoderDiagnostics', 50)
-    await connection.invoke('GetWefaxState')
-    await connection.invoke('GetHardwareSources')
-    await connection.invoke('GetHardwareSourceDiagnostics', 50)
-    await connection.invoke('GetDump1090Status')
-    await connection.invoke('GetDump1090Diagnostics', 50)
-    await connection.invoke('GetFeeders')
-    await connection.invoke('GetFeederDiagnostics', 50)
-    await connection.invoke('GetSettings')
+  // SignalR's automatic reconnect gives up after about 42 s. Without this, a longer backend
+  // outage (or one at page load) would leave the console without alerts until a reload.
+  let restartHandle: ReturnType<typeof setTimeout> | undefined
+  let restartAttempt = 0
+
+  function scheduleRestart() {
+    if (disposed || restartHandle !== undefined) {
+      return
+    }
+
+    restartHandle = setTimeout(() => {
+      restartHandle = undefined
+      if (!disposed && connection.state === HubConnectionState.Disconnected) {
+        void start()
+      }
+    }, restartDelayMs(restartAttempt++))
   }
+
+  const requestSnapshots = () =>
+    requestAllSnapshots(
+      (method, ...args) => connection.invoke(method, ...args),
+      () => connection.state === HubConnectionState.Connected,
+    )
 
   async function start() {
     try {
@@ -170,11 +253,13 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
         return
       }
 
+      restartAttempt = 0
       callbacks.onStateChange(connection.state)
       await requestSnapshots()
     } catch {
-      if (!disposed) {
+      if (!disposed && connection.state === HubConnectionState.Disconnected) {
         callbacks.onStateChange(HubConnectionState.Disconnected)
+        scheduleRestart()
       }
     }
   }
@@ -187,6 +272,7 @@ export function connectHub(stores: LiveStores, callbacks: HubCallbacks): () => v
   return () => {
     disposed = true
     clearTimeout(startHandle)
+    clearTimeout(restartHandle)
     void connection.stop()
   }
 }

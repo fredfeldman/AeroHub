@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AIRCRAFT_CLASS_COLORS, ALL_AIRCRAFT_CLASSES, classifyAircraft } from '../aircraft/classify.ts'
 import { AircraftListPanel } from '../aircraft/AircraftListPanel.tsx'
 import { exportTracksAsCsv, exportTracksAsGeoJson } from '../aircraft/export.ts'
+import { AlertBanner } from '../alerts/AlertBanner.tsx'
+import { AlertNotificationToggle } from '../alerts/AlertNotificationToggle.tsx'
+import { AlertSoundToggle } from '../alerts/AlertSoundToggle.tsx'
+import { isEmergencyTrack } from '../alerts/alerts.ts'
+import { onNotificationShowAircraft } from '../alerts/notifications.ts'
 import { useLiveStores } from '../../realtime/LiveStoresContext.ts'
 import { useStore } from '../../realtime/store.ts'
 import type { AircraftClass } from '../../types.ts'
@@ -29,6 +34,7 @@ export function MapPanel() {
   const [minAltitudeFilter, setMinAltitudeFilter] = useState('')
   const [maxAltitudeFilter, setMaxAltitudeFilter] = useState('')
   const [nowTick, setNowTick] = useState(() => Date.now())
+  const [focusRequest, setFocusRequest] = useState(0)
 
   const mapTracks = useMemo(() => {
     const cutoff = nowTick - 60 * 60 * 1000
@@ -36,6 +42,11 @@ export function MapPanel() {
     const maxAltitude = maxAltitudeFilter === '' ? undefined : Number(maxAltitudeFilter)
 
     return aircraftTracks.filter((track) => {
+      // An aircraft in an emergency is never filtered off the map.
+      if (isEmergencyTrack(track)) {
+        return true
+      }
+
       if (showLastHourOnly && new Date(track.updatedAtUtc).getTime() < cutoff) {
         return false
       }
@@ -65,6 +76,15 @@ export function MapPanel() {
     return () => window.clearInterval(interval)
   }, [])
 
+  // From the alert banner or a desktop notification: select the aircraft and pan to it, even if
+  // it was already selected and the map has since moved.
+  const showAircraft = useCallback((aircraftIdentifier: string) => {
+    setSelectedAircraftId(aircraftIdentifier)
+    setFocusRequest((current) => current + 1)
+  }, [])
+
+  useEffect(() => onNotificationShowAircraft(showAircraft), [showAircraft])
+
   function toggleClassFilter(aircraftClass: AircraftClass) {
     setClassFilter((current) =>
       current.includes(aircraftClass) ? current.filter((item) => item !== aircraftClass) : [...current, aircraftClass],
@@ -79,6 +99,7 @@ export function MapPanel() {
           {mapTracks.filter((track) => track.latitude != null && track.longitude != null).length} positioned / {mapTracks.length} tracks
         </span>
       </div>
+      <AlertBanner onShowAircraft={showAircraft} />
       <div className="map-toggles">
         <label className="flight-track-toggle">
           <input type="checkbox" checked={showFlightTrack} onChange={(event) => setShowFlightTrack(event.target.checked)} />
@@ -108,6 +129,8 @@ export function MapPanel() {
           <input type="checkbox" checked={positionOnlyFilter} onChange={(event) => setPositionOnlyFilter(event.target.checked)} />
           Position only
         </label>
+        <AlertNotificationToggle />
+        <AlertSoundToggle />
       </div>
       <div className="map-filters">
         <div className="map-class-filters" aria-label="Filter by aircraft class">
@@ -150,6 +173,7 @@ export function MapPanel() {
           showNavaids={showNavaids}
           showClustering={showClustering}
           followSelectedAircraft={followSelectedAircraft}
+          focusRequest={focusRequest}
         />
         <AircraftListPanel tracks={mapTracks} selectedAircraftId={selectedAircraftId} onSelectAircraft={setSelectedAircraftId} />
       </div>

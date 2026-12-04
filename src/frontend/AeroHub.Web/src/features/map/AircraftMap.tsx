@@ -2,19 +2,26 @@ import L from 'leaflet'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ALLEN_TX_CENTER, MILES_TO_METERS } from '../../lib/geo.ts'
 import type { AircraftTrack, Navaid, SondeTrack } from '../../types.ts'
+import { isEmergencyTrack } from '../alerts/alerts.ts'
 import { getAircraftIcon, getClusterIcon, getNavaidIcon, getSondeIcon, type IconSpec } from './icons.ts'
 import { aircraftPopup, clusterPopup, navaidPopup, sondePopup } from './popups.ts'
-import { recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
+import { expiredHistoryIds, mergeHistoryEntries } from './historyMerge.ts'
+import { MAX_TRACK_HISTORY_POINTS, recordTrackHistory, type TrackHistoryEntry } from './trackHistory.ts'
 
 const RANGE_RING_MILES = [50, 100, 150, 200]
 
 const MAP_VIEW_STORAGE_KEY = 'aerohub-map-view'
+
+/** Trails are kept this long after an aircraft leaves the map: the 60-minute playback window and a margin. */
+const HISTORY_KEEP_MS = 65 * 60_000
 
 type MarkerSpec = {
   latLng: L.LatLngExpression
   icon: IconSpec
   opacity: number
   zIndexOffset: number
+  /** What the popup shows: the popup is rebuilt only when this changes (an object compares by identity). */
+  popupSource: unknown
   popup(): HTMLElement
   onClick(): void
 }
@@ -25,6 +32,7 @@ type MarkerEntry = {
   iconKey: string
   opacity: number
   zIndexOffset: number
+  popupSource: unknown
   popup(): HTMLElement
   onClick(): void
 }
@@ -64,9 +72,18 @@ function syncMarker(map: L.Map, markers: Map<string, MarkerEntry>, id: string, s
 
   entry.popup = spec.popup
   entry.onClick = spec.onClick
+  const popupChanged = entry.popupSource !== spec.popupSource
+  entry.popupSource = spec.popupSource
 
-  if (entry.marker.isPopupOpen()) {
-    entry.marker.getPopup()?.update()
+  // Only when what it shows changed: an update on every batch moved focus out of the popup
+  // and, through auto-pan, pulled the map back while it was being dragged.
+  const popup = entry.marker.getPopup()
+
+  if (popupChanged && popup && entry.marker.isPopupOpen()) {
+    const autoPan = popup.options.autoPan
+    popup.options.autoPan = false
+    popup.update()
+    popup.options.autoPan = autoPan
   }
 }
 
@@ -81,6 +98,7 @@ export function AircraftMap({
   showNavaids,
   showClustering = true,
   followSelectedAircraft,
+  focusRequest = 0,
 }: {
   tracks: AircraftTrack[]
   sondes?: SondeTrack[]
@@ -92,11 +110,18 @@ export function AircraftMap({
   showNavaids: boolean
   showClustering?: boolean
   followSelectedAircraft: boolean
+  /** Bumped to pan to the selected aircraft again, even when the selection hasn't changed. */
+  focusRequest?: number
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const markersRef = useRef<Map<string, MarkerEntry>>(new Map())
   const historyRef = useRef<Map<string, TrackHistoryEntry[]>>(new Map())
+  // Aircraft whose saved history has been asked for (the map records points for every
+  // aircraft it shows, so "has history" can't tell whether the server's was loaded).
+  const historyRequestedRef = useRef<Set<string>>(new Set())
+  // Clusters depend on the zoom level, so a zoom must redraw the markers.
+  const [mapZoom, setMapZoom] = useState<number | null>(null)
   const trackLineRef = useRef<L.Polyline | null>(null)
   const rangeRingsRef = useRef<L.LayerGroup | null>(null)
   const playbackMarkerRef = useRef<L.CircleMarker | null>(null)
@@ -136,6 +161,7 @@ export function AircraftMap({
       maxZoom: 19,
     }).addTo(map)
 
+    map.on('zoomend', () => setMapZoom(map.getZoom()))
     map.on('moveend zoomend', () => {
       const center = map.getCenter()
 
@@ -287,7 +313,8 @@ export function AircraftMap({
         latLng: [track.latitude!, track.longitude!],
         icon: getAircraftIcon(track, isSelected),
         opacity: track.isStale ? 0.45 : 1,
-        zIndexOffset: isSelected ? 1000 : 0,
+        zIndexOffset: isSelected ? 1000 : isEmergencyTrack(track) ? 900 : 0,
+        popupSource: track,
         popup: () => aircraftPopup(track),
         onClick: () => onSelectAircraft(track.aircraftIdentifier),
       })
@@ -305,6 +332,13 @@ export function AircraftMap({
       const CLUSTER_RADIUS_PX = 50
 
       for (const track of validTracks) {
+        // An aircraft in an emergency is never hidden inside a group marker, nor is the
+        // selected one: picking it from the list must pan to it, open its popup and follow it.
+        if (isEmergencyTrack(track) || track.aircraftIdentifier === selectedAircraftId) {
+          renderAircraftMarker(track)
+          continue
+        }
+
         const point = map.latLngToContainerPoint([track.latitude!, track.longitude!])
         let assigned = false
 
@@ -346,6 +380,7 @@ export function AircraftMap({
             icon: getClusterIcon(cluster.tracks.length, containsSelected),
             opacity: 1,
             zIndexOffset: containsSelected ? 1000 : 100,
+            popupSource: cluster.tracks.map((item) => `${item.aircraftIdentifier}@${item.updatedAtUtc}`).join(','),
             popup: () => clusterPopup(cluster.tracks),
             onClick: () => map.setView([cluster.centerLat, cluster.centerLon], zoom + 2),
           })
@@ -372,6 +407,7 @@ export function AircraftMap({
         icon: getSondeIcon(sonde, isSelected),
         opacity: sonde.isStale ? 0.45 : 1,
         zIndexOffset: isSelected ? 1000 : 0,
+        popupSource: sonde,
         popup: () => sondePopup(sonde),
         onClick: () => onSelectAircraft(id),
       })
@@ -388,6 +424,7 @@ export function AircraftMap({
           icon: getNavaidIcon(navaid, isSelected),
           opacity: 1,
           zIndexOffset: isSelected ? 500 : 100,
+          popupSource: navaid,
           popup: () => navaidPopup(navaid),
           onClick: () => onSelectAircraft(id),
         })
@@ -401,6 +438,14 @@ export function AircraftMap({
       }
     }
 
+    // Forget trails of aircraft that left more than the playback window ago.
+    for (const id of expiredHistoryIds(historyRef.current, seenIds, Date.now() - HISTORY_KEEP_MS)) {
+      if (id !== selectedAircraftId) {
+        historyRef.current.delete(id)
+        historyRequestedRef.current.delete(id)
+      }
+    }
+
     redrawTrail()
     redrawPlaybackMarker()
 
@@ -411,7 +456,7 @@ export function AircraftMap({
         map.panTo(selectedMarker.getLatLng())
       }
     }
-  }, [tracks, sondes, navaids, selectedAircraftId, onSelectAircraft, redrawTrail, redrawPlaybackMarker, followSelectedAircraft, showNavaids, showClustering])
+  }, [tracks, sondes, navaids, selectedAircraftId, onSelectAircraft, redrawTrail, redrawPlaybackMarker, followSelectedAircraft, showNavaids, showClustering, mapZoom])
 
   useEffect(() => {
     const map = mapRef.current
@@ -423,57 +468,74 @@ export function AircraftMap({
 
     marker.openPopup()
     map.panTo(marker.getLatLng())
-  }, [selectedAircraftId])
+  }, [selectedAircraftId, focusRequest])
 
   useEffect(() => {
     redrawPlaybackMarker()
   }, [redrawPlaybackMarker])
 
+  // Read by the history fetch when it finishes: by then the selection, track toggle or playback
+  // slider may have changed, and the fetch must not be cancelled (and lost) because of that.
+  const latestRef = useRef({ selectedAircraftId, redrawTrail, redrawPlaybackMarker })
   useEffect(() => {
-    if (!selectedAircraftId || historyRef.current.has(selectedAircraftId)) {
+    latestRef.current = { selectedAircraftId, redrawTrail, redrawPlaybackMarker }
+  })
+
+  useEffect(() => {
+    const id = selectedAircraftId
+
+    if (!id || id.startsWith('sonde-') || id.startsWith('navaid-') || historyRequestedRef.current.has(id)) {
       return
     }
 
-    let cancelled = false
+    historyRequestedRef.current.add(id)
 
-    async function loadHistory() {
+    async function loadHistory(aircraftId: string) {
       try {
-        const response = await fetch(`/api/aircraft/${encodeURIComponent(selectedAircraftId ?? '')}/history?limit=300`)
+        const response = await fetch(`/api/aircraft/${encodeURIComponent(aircraftId)}/history?limit=300`)
 
-        if (!response.ok || cancelled) {
+        if (!response.ok) {
+          historyRequestedRef.current.delete(aircraftId)
           return
         }
 
         const samples = (await response.json()) as Array<{ latitude: number; longitude: number; recordedAtUtc: string }>
 
-        if (cancelled || samples.length < 2) {
+        if (samples.length === 0) {
           return
         }
 
+        // Saved positions first, then the points gathered since the page loaded. Merged even if
+        // another aircraft is selected now: the history is kept per aircraft.
         historyRef.current.set(
-          selectedAircraftId!,
-          samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
+          aircraftId,
+          mergeHistoryEntries(
+            historyRef.current.get(aircraftId) ?? [],
+            samples.map((sample) => ({ point: L.latLng(sample.latitude, sample.longitude), atUtc: new Date(sample.recordedAtUtc).getTime() })),
+            MAX_TRACK_HISTORY_POINTS,
+          ),
         )
-        redrawTrail()
-        redrawPlaybackMarker()
+
+        if (latestRef.current.selectedAircraftId === aircraftId) {
+          latestRef.current.redrawTrail()
+          latestRef.current.redrawPlaybackMarker()
+        }
       } catch {
         // Cached history is a convenience seed; the trail will keep accumulating client-side regardless.
+        historyRequestedRef.current.delete(aircraftId)
       }
     }
 
-    void loadHistory()
-
-    return () => {
-      cancelled = true
-    }
-  }, [selectedAircraftId, redrawTrail, redrawPlaybackMarker])
+    void loadHistory(id)
+  }, [selectedAircraftId])
 
   const selectedHistory = selectedAircraftId ? historyRef.current.get(selectedAircraftId) : undefined
   const canPlayback = Boolean(selectedAircraftId && selectedHistory && selectedHistory.length >= 2)
 
   return (
     <div className="aircraft-map-wrapper">
-      <div className="aircraft-map" ref={containerRef} role="img" aria-label="Live aircraft map centered on Allen, Texas" />
+      {/* A region, not an image: role="img" hid the zoom buttons and aircraft markers inside it from screen readers. */}
+      <div className="aircraft-map" ref={containerRef} role="region" aria-label="Live aircraft map centered on Allen, Texas" />
       {canPlayback ? (
         <div className="playback-control" aria-label="Flight history playback">
           <label>

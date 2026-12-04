@@ -31,6 +31,9 @@ public readonly record struct ImportOutcome(bool Accepted, string Severity, stri
 {
     public const string AcceptedCode = "IMPORT_RECORD_ACCEPTED";
 
+    /// <summary>One summary diagnostic per import run, in place of one per accepted record.</summary>
+    public const string RunCompletedCode = "IMPORT_RUN_COMPLETED";
+
     public static ImportOutcome Accept(string message) => new(true, "Info", AcceptedCode, message);
 
     public static ImportOutcome AcceptWithWarning(string code, string message) => new(true, "Warning", code, message);

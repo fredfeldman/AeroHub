@@ -17,13 +17,17 @@ public sealed class ExternalDecoderImportMapper(
     IMessageSequence messageSequence,
     string sourceApp,
     string adapterName = "FileNdjsonImportManager",
-    int? duplicateWindow = null) : IImportRecordMapper<ExternalDecoderRecord>
+    int? duplicateWindow = null,
+    TimeSpan? duplicateMaxAge = null) : IImportRecordMapper<ExternalDecoderRecord>
 {
-    // An import run remembers every payload; a decoder that runs for days remembers only the
-    // most recent ones (duplicateWindow), so memory stays bounded and a payload repeated
-    // hours later is a new message, not a duplicate.
-    private readonly HashSet<string> _seenPayloads = new(StringComparer.Ordinal);
-    private readonly Queue<string> _payloadOrder = new();
+    // An import run remembers every payload. A decoder that runs for days remembers at most
+    // duplicateWindow payloads, each for at most duplicateMaxAge, so memory stays bounded and
+    // a payload repeated later (a ground station's periodic squitter on a quiet channel, say)
+    // is a new message, not a duplicate.
+    private readonly Dictionary<string, DateTimeOffset> _seenPayloads = new(StringComparer.Ordinal);
+    private readonly Queue<(string Payload, DateTimeOffset SeenAtUtc)> _payloadOrder = new();
+
+    public const string DuplicateRecordCode = "IMPORT_DUPLICATE_RECORD";
 
     public string RecordLabel => "External decoder record";
 
@@ -39,9 +43,12 @@ public sealed class ExternalDecoderImportMapper(
             return ImportOutcome.Reject("IMPORT_LINK_VALIDATION_FAILED", "External decoder record reported failed link validation and was quarantined.");
         }
 
-        if (!RememberPayload(payload))
+        // The same aircraft and message number with the same text is a retransmission (or the
+        // same frame heard twice). The text alone is not: many aircraft send identical canned
+        // reports and empty-text labels, and each of those is a real message.
+        if (!RememberPayload($"{record.AircraftIdentifier}|{record.MessageReference}|{payload}"))
         {
-            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", "External decoder record duplicated an earlier payload and was quarantined.");
+            return ImportOutcome.Reject(DuplicateRecordCode, "External decoder record duplicated an earlier message from the same aircraft and was quarantined.");
         }
 
         var domain = context.Source.Domain;
@@ -83,22 +90,45 @@ public sealed class ExternalDecoderImportMapper(
 
     private bool RememberPayload(string payload)
     {
-        if (!_seenPayloads.Add(payload))
+        var now = clock.UtcNow;
+
+        if (duplicateMaxAge is { } maxAge)
+        {
+            // Forget payloads remembered too long ago. A key re-remembered since is in the
+            // queue twice; only its newest entry may remove it.
+            while (_payloadOrder.TryPeek(out var oldest) && now - oldest.SeenAtUtc > maxAge)
+            {
+                _payloadOrder.Dequeue();
+                ForgetIfUnchanged(oldest);
+            }
+        }
+
+        if (_seenPayloads.ContainsKey(payload))
         {
             return false;
         }
 
-        if (duplicateWindow is { } window)
-        {
-            _payloadOrder.Enqueue(payload);
+        _seenPayloads[payload] = now;
 
-            while (_payloadOrder.Count > window)
+        if (duplicateWindow is not null || duplicateMaxAge is not null)
+        {
+            _payloadOrder.Enqueue((payload, now));
+
+            while (duplicateWindow is { } window && _payloadOrder.Count > window)
             {
-                _seenPayloads.Remove(_payloadOrder.Dequeue());
+                ForgetIfUnchanged(_payloadOrder.Dequeue());
             }
         }
 
         return true;
+    }
+
+    private void ForgetIfUnchanged((string Payload, DateTimeOffset SeenAtUtc) entry)
+    {
+        if (_seenPayloads.TryGetValue(entry.Payload, out var seenAtUtc) && seenAtUtc == entry.SeenAtUtc)
+        {
+            _seenPayloads.Remove(entry.Payload);
+        }
     }
 
     private static NormalizedAviationMessage CreatePlaceholderMessage(
