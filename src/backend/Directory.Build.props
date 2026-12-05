@@ -3,6 +3,6 @@
        (installer/AeroHub.iss) and the console (src/frontend/AeroHub.Web/package.json)
        carry the same number; change all three together. -->
   <PropertyGroup>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
   </PropertyGroup>
 </Project>
