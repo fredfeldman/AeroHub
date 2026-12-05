@@ -66,6 +66,8 @@ public interface IAircraftTrackStore
 {
     event EventHandler<AircraftTrackSnapshot>? TrackUpdated;
 
+    event EventHandler? TracksPruned;
+
     IReadOnlyList<AircraftTrackSnapshot> GetCurrentTracks();
 
     bool Upsert(AircraftTrackSnapshot track);
@@ -84,15 +86,36 @@ public interface IAircraftTrackStore
     /// reads that go to the store directly (such as an aircraft's saved history).
     /// </summary>
     Task FlushAsync() => Task.CompletedTask;
+
+    void PruneOlderThan(DateTimeOffset updatedBeforeUtc);
 }
 
 public interface IRemoteIdObservationStore
 {
     event EventHandler<RemoteIdObservation>? ObservationReceived;
 
+    event EventHandler? SnapshotChanged;
+
     IReadOnlyList<RemoteIdObservation> GetRecent(int limit);
 
-    void Add(RemoteIdObservation observation);
+    bool Add(RemoteIdObservation observation);
+
+    void PruneOlderThan(DateTimeOffset receivedBeforeUtc);
+}
+
+public interface IRemoteIdFeedManager
+{
+    event EventHandler<RemoteIdFeedSnapshot>? StateChanged;
+
+    event EventHandler<RemoteIdFeedDiagnostic>? DiagnosticReceived;
+
+    RemoteIdFeedSnapshot GetStatus();
+
+    IReadOnlyList<RemoteIdFeedDiagnostic> GetDiagnostics(int limit);
+
+    Task<RemoteIdFeedSnapshot> ConnectAsync(RemoteIdFeedConnectRequest request, CancellationToken cancellationToken = default);
+
+    Task<RemoteIdFeedSnapshot> DisconnectAsync(CancellationToken cancellationToken = default);
 }
 
 public interface ISondeTrackStore

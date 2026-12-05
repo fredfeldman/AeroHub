@@ -150,6 +150,27 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
     /// <summary>Saves whatever is still queued before the app exits.</summary>
     public void Dispose() => _writer?.Dispose();
 
+    public void PruneOlderThan(DateTimeOffset updatedBeforeUtc)
+    {
+        lock (_gate)
+        {
+            EnsureHydrated();
+
+            foreach (var identifier in _tracks.Values
+                .Where(track => track.UpdatedAtUtc < updatedBeforeUtc)
+                .Select(track => track.AircraftIdentifier)
+                .ToArray())
+            {
+                _tracks.Remove(identifier);
+                _statusHeardAt.Remove(identifier);
+            }
+        }
+
+        TracksPruned?.Invoke(this, EventArgs.Empty);
+    }
+
+    public event EventHandler? TracksPruned;
+
     private static AircraftTrackSnapshot MergeRemoteIdMetadata(AircraftTrackSnapshot existing, AircraftTrackSnapshot incoming)
     {
         if (!string.Equals(existing.SourceType, "Remote ID drone", StringComparison.Ordinal)

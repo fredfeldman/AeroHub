@@ -17,6 +17,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
     private const long IncrementalAutoVacuum = 2;
     private const int VacuumChunkPages = 2_000;
     private const long MinimumPagesForFullVacuum = 1_000;
+    private const int MaximumRemoteIdObservations = 1000;
     private readonly object _gate = new();
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly string _databasePath;
@@ -182,6 +183,13 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 position INTEGER PRIMARY KEY,
                 payload TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS remote_id_observations (
+                observation_id TEXT PRIMARY KEY,
+                received_at_utc TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_id_observations_received_at ON remote_id_observations(received_at_utc);
             """;
         command.ExecuteNonQuery();
     }
@@ -587,6 +595,60 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
+    public bool SaveRemoteIdObservation(RemoteIdObservation observation)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            using var insertCommand = _connection.CreateCommand();
+            insertCommand.Transaction = transaction;
+            insertCommand.CommandText = """
+                INSERT OR IGNORE INTO remote_id_observations (observation_id, received_at_utc, payload)
+                VALUES (@id, @receivedAtUtc, @payload);
+                """;
+            insertCommand.Parameters.AddWithValue("@id", observation.Id);
+            insertCommand.Parameters.AddWithValue("@receivedAtUtc", ToStorageTime(observation.ReceivedAtUtc));
+            insertCommand.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(observation, _jsonOptions));
+            var inserted = insertCommand.ExecuteNonQuery() > 0;
+
+            if (inserted)
+            {
+                using var trimCommand = _connection.CreateCommand();
+                trimCommand.Transaction = transaction;
+                trimCommand.CommandText = """
+                    DELETE FROM remote_id_observations
+                    WHERE observation_id IN (
+                        SELECT observation_id FROM remote_id_observations
+                        ORDER BY received_at_utc DESC, observation_id DESC
+                        LIMIT -1 OFFSET @maximum
+                    );
+                    """;
+                trimCommand.Parameters.AddWithValue("@maximum", MaximumRemoteIdObservations);
+                trimCommand.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+            return inserted;
+        }
+    }
+
+    public IReadOnlyList<RemoteIdObservation> GetRecentRemoteIdObservations(int limit)
+    {
+        var boundedLimit = Math.Clamp(limit, 1, MaximumRemoteIdObservations);
+
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT payload FROM remote_id_observations
+                ORDER BY received_at_utc DESC, observation_id DESC
+                LIMIT @limit;
+                """;
+            command.Parameters.AddWithValue("@limit", boundedLimit);
+            return ReadPayloads<RemoteIdObservation>(command);
+        }
+    }
+
     public StorageSnapshot GetSnapshot(DateTimeOffset checkedAtUtc)
     {
         lock (_gate)
@@ -598,7 +660,8 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 CountRows("import_diagnostics"),
                 GetBytesUsed(),
                 checkedAtUtc,
-                CountRows("aircraft_positions"));
+                CountRows("aircraft_positions"),
+                CountRows("remote_id_observations"));
         }
     }
 
@@ -618,9 +681,10 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         DeleteWhereBefore("aircraft_positions", "recorded_at_utc", trackCutoff);
         DeleteWhereBefore("sonde_tracks", "updated_at_utc", trackCutoff);
         DeleteWhereBefore("sonde_positions", "recorded_at_utc", trackCutoff);
+        var remoteIdObservationsRemoved = DeleteWhereBefore("remote_id_observations", "received_at_utc", trackCutoff);
         ReclaimFreeSpace();
 
-        return new StorageRetentionResult(messagesRemoved, tracksRemoved, diagnosticsRemoved, utcNow);
+        return new StorageRetentionResult(messagesRemoved, tracksRemoved, diagnosticsRemoved, utcNow, remoteIdObservationsRemoved);
     }
 
     /// <summary>
@@ -639,7 +703,7 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
 
         try
         {
-            int messageCount, trackCount, diagnosticCount;
+            int messageCount, trackCount, diagnosticCount, remoteIdObservationCount;
 
             using (var connection = new SqliteConnection($"Data Source={_databasePath};Mode=ReadOnly;Pooling=False"))
             {
@@ -651,11 +715,12 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 ExportTable(connection, transaction, "aircraft_positions", Path.Combine(stagingPath, "aircraft-positions.jsonl"));
                 ExportTable(connection, transaction, "sonde_tracks", Path.Combine(stagingPath, "sonde-tracks.jsonl"));
                 ExportTable(connection, transaction, "sonde_positions", Path.Combine(stagingPath, "sonde-positions.jsonl"));
+                remoteIdObservationCount = ExportTable(connection, transaction, "remote_id_observations", Path.Combine(stagingPath, "remote-id-observations.jsonl"));
                 transaction.Commit();
             }
 
             ReplaceDirectory(stagingPath, exportPath);
-            return new StorageExportResult(exportPath, messageCount, trackCount, diagnosticCount, exportedAtUtc);
+            return new StorageExportResult(exportPath, messageCount, trackCount, diagnosticCount, exportedAtUtc, remoteIdObservationCount);
         }
         catch
         {

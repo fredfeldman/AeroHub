@@ -57,6 +57,8 @@ public class MessageBusSaveFailureTests
         public IReadOnlyList<SondeTelemetrySnapshot> GetCurrentSondeTracks(DateTimeOffset utcNow, TimeSpan staleAfter) => [];
         public void SaveSondePosition(SondePositionSample sample) { }
         public IReadOnlyList<SondePositionSample> GetSondePositionHistory(string serial, int limit) => [];
+        public bool SaveRemoteIdObservation(RemoteIdObservation observation) => true;
+        public IReadOnlyList<RemoteIdObservation> GetRecentRemoteIdObservations(int limit) => [];
         public StorageSnapshot GetSnapshot(DateTimeOffset checkedAtUtc) => throw new NotSupportedException();
         public StorageRetentionResult ApplyRetention(StorageRetentionPolicy policy, DateTimeOffset utcNow) => throw new NotSupportedException();
         public StorageExportResult ExportSnapshot(string exportName, DateTimeOffset exportedAtUtc) => throw new NotSupportedException();

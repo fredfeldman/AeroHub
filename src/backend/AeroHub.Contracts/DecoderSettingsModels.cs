@@ -15,6 +15,12 @@ public sealed record Dump1090Settings(
     int PollIntervalSeconds = 5,
     bool AutoConnect = false);
 
+public sealed record RemoteIdFeedSettings(
+    string? BaseUrl = null,
+    string SnapshotPath = "/api/detections",
+    string EventsPath = "/events",
+    bool AutoConnect = false);
+
 public sealed record FeederSettings(
     string FeederId,
     string Host,
@@ -55,7 +61,8 @@ public sealed record DecoderSettings(
     IReadOnlyList<LocalFrequencyProfileSetting> FrequencyProfiles,
     int StaleTrackTimeoutMinutes = 15,
     string MinimumConfidenceFilter = "Unknown",
-    IReadOnlyList<ExternalDecoderSettings>? ExternalDecoders = null)
+    IReadOnlyList<ExternalDecoderSettings>? ExternalDecoders = null,
+    RemoteIdFeedSettings? RemoteIdFeed = null)
 {
     public DecoderSettings() : this(
         Wefax: new WefaxDecoderSettings(),
@@ -77,7 +84,8 @@ public sealed record DecoderSettings(
             new LocalFrequencyProfileSetting("local-acars-136650", "Local ACARS 136.650 MHz", 136.650, ["vhf-acars", "local-profile"])
         ],
         StaleTrackTimeoutMinutes: 15,
-        MinimumConfidenceFilter: "Unknown")
+        MinimumConfidenceFilter: "Unknown",
+        RemoteIdFeed: new RemoteIdFeedSettings())
     {
     }
 }

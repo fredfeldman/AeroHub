@@ -24,7 +24,7 @@ describe('runImport', () => {
 
     await runImport(live, IMPORT_JOBS.remoteId)
 
-    expect(live.importStatus.get()['remote-id']).toBe('2 drone tracks / 3 quarantined')
+    expect(live.importStatus.get()['remote-id']).toBe('2 observations retained / 3 quarantined')
     expect(calls).toEqual([
       '/api/imports/local-remote-id-json/start',
       '/api/aircraft',

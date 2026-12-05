@@ -11,6 +11,7 @@ public sealed class SignalRMessageBroadcaster(
     ISyntheticRfStreamService syntheticRfStreamService,
     IAircraftTrackStore aircraftTrackStore,
     IRemoteIdObservationStore remoteIdObservationStore,
+    IRemoteIdFeedManager remoteIdFeedManager,
     ISondeTrackStore sondeTrackStore,
     IExternalDecoderProcessManager externalDecoderProcessManager,
     IHardwareSourceManager hardwareSourceManager,
@@ -66,7 +67,11 @@ public sealed class SignalRMessageBroadcaster(
         syntheticRfStreamService.WaterfallRowsProduced += OnWaterfallRowsProduced;
         syntheticRfStreamService.MetricsUpdated += OnStreamMetricsUpdated;
         aircraftTrackStore.TrackUpdated += OnAircraftTrackUpdated;
+        aircraftTrackStore.TracksPruned += OnAircraftTracksPruned;
         remoteIdObservationStore.ObservationReceived += OnRemoteIdObservationReceived;
+        remoteIdObservationStore.SnapshotChanged += OnRemoteIdObservationSnapshotChanged;
+        remoteIdFeedManager.StateChanged += OnRemoteIdFeedStateChanged;
+        remoteIdFeedManager.DiagnosticReceived += OnRemoteIdFeedDiagnosticReceived;
         sondeTrackStore.TrackUpdated += OnSondeTrackUpdated;
         externalDecoderProcessManager.DiagnosticReceived += OnExternalDecoderDiagnosticReceived;
         externalDecoderProcessManager.ProcessStateChanged += OnExternalDecoderProcessStateChanged;
@@ -93,7 +98,11 @@ public sealed class SignalRMessageBroadcaster(
         syntheticRfStreamService.WaterfallRowsProduced -= OnWaterfallRowsProduced;
         syntheticRfStreamService.MetricsUpdated -= OnStreamMetricsUpdated;
         aircraftTrackStore.TrackUpdated -= OnAircraftTrackUpdated;
+        aircraftTrackStore.TracksPruned -= OnAircraftTracksPruned;
         remoteIdObservationStore.ObservationReceived -= OnRemoteIdObservationReceived;
+        remoteIdObservationStore.SnapshotChanged -= OnRemoteIdObservationSnapshotChanged;
+        remoteIdFeedManager.StateChanged -= OnRemoteIdFeedStateChanged;
+        remoteIdFeedManager.DiagnosticReceived -= OnRemoteIdFeedDiagnosticReceived;
         sondeTrackStore.TrackUpdated -= OnSondeTrackUpdated;
         externalDecoderProcessManager.DiagnosticReceived -= OnExternalDecoderDiagnosticReceived;
         externalDecoderProcessManager.ProcessStateChanged -= OnExternalDecoderProcessStateChanged;
@@ -211,7 +220,27 @@ public sealed class SignalRMessageBroadcaster(
         _aircraftUpdates.Add(track.AircraftIdentifier, track);
     }
 
+    private void OnAircraftTracksPruned(object? sender, EventArgs eventArgs)
+    {
+        _ = BroadcastAsync("aircraft.snapshot", aircraftTrackStore.GetCurrentTracks(), "aircraft-retention");
+    }
+
     private void OnRemoteIdObservationReceived(object? sender, RemoteIdObservation observation) => _remoteIdObservations.Add(observation);
+
+    private void OnRemoteIdObservationSnapshotChanged(object? sender, EventArgs eventArgs)
+    {
+        _ = BroadcastAsync("remote-id.observation.snapshot", remoteIdObservationStore.GetRecent(100), "remote-id-observations");
+    }
+
+    private void OnRemoteIdFeedStateChanged(object? sender, RemoteIdFeedSnapshot snapshot)
+    {
+        _ = BroadcastAsync("remote-id.feed.updated", snapshot, snapshot.Id);
+    }
+
+    private void OnRemoteIdFeedDiagnosticReceived(object? sender, RemoteIdFeedDiagnostic diagnostic)
+    {
+        _ = BroadcastAsync("remote-id.feed.diagnostic", diagnostic, diagnostic.Id);
+    }
 
     private void OnSondeTrackUpdated(object? sender, SondeTelemetrySnapshot track)
     {

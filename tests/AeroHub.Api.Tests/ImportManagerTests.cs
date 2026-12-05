@@ -61,7 +61,7 @@ public class ImportManagerTests
     [Fact]
     public async Task StartImportAsync_creates_remote_id_drone_tracks_and_quarantines_bad_records()
     {
-        var clock = new TestClock();
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
         var trackStore = new InMemoryAircraftTrackStore(clock);
         var observationStore = new InMemoryRemoteIdObservationStore();
         var importManager = new FileNdjsonImportManager(new InMemoryMessageBus(), clock, new AcarsMessageParser(), trackStore, new NullAircraftRegistryLookup(), remoteIdObservationStore: observationStore);
@@ -71,10 +71,10 @@ public class ImportManagerTests
         var observations = observationStore.GetRecent(20);
         var diagnostics = importManager.GetDiagnostics(20);
 
-        Assert.Equal(4, result.AcceptedRecords);
-        Assert.Equal(3, result.RejectedRecords);
-        Assert.Equal(2, tracks.Count);
-        Assert.Equal(4, observations.Count);
+        Assert.Equal(6, result.AcceptedRecords);
+        Assert.Equal(5, result.RejectedRecords);
+        Assert.Equal(3, tracks.Count);
+        Assert.Equal(6, observations.Count);
         var drone = Assert.Single(tracks, track => track.RemoteIdSerialNumber == "RID-COM-1042");
         Assert.Equal("RID:RID-COM-1042", drone.AircraftIdentifier);
         Assert.Equal(33.105, drone.Latitude);
@@ -96,16 +96,27 @@ public class ImportManagerTests
         Assert.Equal("wifi_beacon", drone.RemoteIdRadio);
         Assert.Equal(149, drone.RemoteIdChannel);
         Assert.Equal(-67, drone.RemoteIdRssi);
-        var basicId = Assert.Single(observations, observation => observation.MessageType == "Basic ID");
+        var basicId = Assert.Single(observations, observation => observation.MessageType == "Basic ID" && observation.UasId == "RID-COM-1042");
         Assert.Equal("RID-COM-1042", basicId.UasId);
         Assert.Null(basicId.Latitude);
         Assert.Equal("OPERATOR-7K4M", basicId.OperatorId);
         Assert.Equal(1, basicId.OperatorIdType);
         Assert.Contains(observations, observation => observation.HorizontalAccuracyMeters == 3 && observation.SourceMac == "fa:0b:bc:12:34:56");
+        Assert.Contains(observations, observation => observation.UasId is null && observation.MessageType == "Location/Vector" && observation.Latitude == 33.11);
+        var sessionTrack = Assert.Single(tracks, track => track.AircraftIdentifier == "RID:RID-SESSION-03");
+        Assert.Null(sessionTrack.RemoteIdSerialNumber);
         Assert.All(tracks, track => Assert.Equal(IngestionPath.ImportedDecodedData, track.Provenance.Path));
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_DUPLICATE_RECORD");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_REMOTE_ID_INVALID_POSITION");
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_REMOTE_ID_STALE");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_SCHEMA_MISMATCH");
+
+        // Uploading the same file again: records with their own observation id are recognised
+        // and rejected. The 3 without one are named by line and run, so they count as new.
+        var replayResult = await importManager.StartImportAsync("local-remote-id-json");
+        Assert.Equal(3, replayResult.AcceptedRecords);
+        Assert.Equal(8, replayResult.RejectedRecords);
+        Assert.Equal(9, observationStore.GetRecent(20).Count);
     }
 
     [Fact]
@@ -171,6 +182,11 @@ public class ImportManagerTests
 
         clock.UtcNow = clock.UtcNow.AddMinutes(16);
 
+        Assert.Empty(trackStore.GetCurrentTracks());
+        var prunedNotifications = 0;
+        trackStore.TracksPruned += (_, _) => prunedNotifications++;
+        trackStore.PruneOlderThan(clock.UtcNow);
+        Assert.Equal(1, prunedNotifications);
         Assert.Empty(trackStore.GetCurrentTracks());
     }
 

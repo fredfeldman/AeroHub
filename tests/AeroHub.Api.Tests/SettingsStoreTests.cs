@@ -80,6 +80,31 @@ public class SettingsStoreTests
         Assert.Equal(-2.0, settings.Wefax.SlantCorrection);
     }
 
+    [Fact]
+    public void JsonSettingsStore_persists_and_sanitizes_remote_id_feed_settings()
+    {
+        using var testDirectory = new TemporaryDirectory();
+        var store = new JsonSettingsStore(testDirectory.Path);
+
+        store.UpdateSettings(store.GetSettings() with
+        {
+            RemoteIdFeed = new RemoteIdFeedSettings("http://droneaware-node:5000/", "api/detections", "/events", AutoConnect: true)
+        });
+
+        var reloaded = new JsonSettingsStore(testDirectory.Path).GetSettings();
+        Assert.Equal("http://droneaware-node:5000", reloaded.RemoteIdFeed?.BaseUrl);
+        Assert.Equal("/api/detections", reloaded.RemoteIdFeed?.SnapshotPath);
+        Assert.True(reloaded.RemoteIdFeed?.AutoConnect);
+
+        var sanitized = store.UpdateSettings(store.GetSettings() with
+        {
+            RemoteIdFeed = new RemoteIdFeedSettings("file:///etc/passwd", "/\\\\attacker/path", "/events", AutoConnect: true)
+        });
+        Assert.Null(sanitized.RemoteIdFeed?.BaseUrl);
+        Assert.Equal("/api/detections", sanitized.RemoteIdFeed?.SnapshotPath);
+        Assert.False(sanitized.RemoteIdFeed?.AutoConnect);
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()

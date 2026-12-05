@@ -129,6 +129,31 @@ public sealed record RemoteIdObservation(
     string RawReference,
     IngestionProvenance Provenance);
 
+public sealed record RemoteIdFeedConnectRequest(
+    string BaseUrl,
+    string SnapshotPath = "/api/detections",
+    string EventsPath = "/events");
+
+public sealed record RemoteIdFeedSnapshot(
+    string Id,
+    SourceState State,
+    string? BaseUrl,
+    string SnapshotPath,
+    string EventsPath,
+    long AcceptedObservations,
+    long RejectedObservations,
+    DateTimeOffset? ConnectedAtUtc,
+    DateTimeOffset? LastEventAtUtc,
+    string? LastError);
+
+public sealed record RemoteIdFeedDiagnostic(
+    string Id,
+    DateTimeOffset OccurredAtUtc,
+    string Severity,
+    string Code,
+    string Message,
+    string? RawReference);
+
 public sealed record AircraftPositionSample(
     string AircraftIdentifier,
     DateTimeOffset RecordedAtUtc,

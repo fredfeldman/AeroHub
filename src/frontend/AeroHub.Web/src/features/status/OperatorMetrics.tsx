@@ -26,6 +26,7 @@ export function OperatorMetrics() {
     ['Stored messages', storage?.messageCount ?? 0],
     ['Stored tracks', storage?.aircraftTrackCount ?? 0],
     ['Cached positions', storage?.positionSampleCount ?? 0],
+    ['Remote ID observations', storage?.remoteIdObservationCount ?? 0],
     ['Storage bytes', formatBytes(operator?.storageBytesUsed ?? storage?.bytesUsed ?? 0)],
   ]
 

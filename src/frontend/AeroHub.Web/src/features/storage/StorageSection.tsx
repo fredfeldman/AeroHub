@@ -31,8 +31,8 @@ export function StorageSection() {
         throw new Error(`Storage export failed with ${response.status}`)
       }
 
-      const result = (await response.json()) as { messagesExported: number; tracksExported: number; diagnosticsExported: number }
-      recordAction(`${result.messagesExported} messages / ${result.tracksExported} tracks / ${result.diagnosticsExported} diagnostics exported`)
+      const result = (await response.json()) as { messagesExported: number; tracksExported: number; diagnosticsExported: number; remoteIdObservationsExported?: number }
+      recordAction(`${result.messagesExported} messages / ${result.tracksExported} tracks / ${result.diagnosticsExported} diagnostics / ${result.remoteIdObservationsExported ?? 0} Remote ID observations exported`)
       await refresh.storage(live)
     } catch (error) {
       setActionState(error instanceof Error ? error.message : 'Storage export failed')
@@ -40,7 +40,7 @@ export function StorageSection() {
   }
 
   async function applyRetention() {
-    if (!window.confirm('Apply retention now? This permanently deletes messages, tracks, and diagnostics older than the configured window.')) {
+    if (!window.confirm('Apply retention now? This permanently deletes expired messages, aircraft tracks, Remote ID observations, and diagnostics.')) {
       return
     }
 
@@ -53,8 +53,10 @@ export function StorageSection() {
         throw new Error(`Retention failed with ${response.status}`)
       }
 
-      const result = (await response.json()) as { messagesRemoved: number; tracksRemoved: number; diagnosticsRemoved: number }
-      recordAction(`${result.messagesRemoved} messages / ${result.tracksRemoved} tracks / ${result.diagnosticsRemoved} diagnostics removed`)
+      const result = (await response.json()) as { messagesRemoved: number; tracksRemoved: number; diagnosticsRemoved: number; remoteIdObservationsRemoved?: number }
+      recordAction(`${result.messagesRemoved} messages / ${result.tracksRemoved} tracks / ${result.diagnosticsRemoved} diagnostics / ${result.remoteIdObservationsRemoved ?? 0} Remote ID observations removed`)
+      await refresh.aircraftTracks(live)
+      await refresh.remoteIdObservations(live)
       await refresh.storage(live)
     } catch (error) {
       setActionState(error instanceof Error ? error.message : 'Retention failed')

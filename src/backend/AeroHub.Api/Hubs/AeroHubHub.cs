@@ -9,6 +9,7 @@ public sealed class AeroHubHub(
     ISyntheticRfStreamService syntheticRfStreamService,
     IAircraftTrackStore aircraftTrackStore,
     IRemoteIdObservationStore remoteIdObservationStore,
+    IRemoteIdFeedManager remoteIdFeedManager,
     ISondeTrackStore sondeTrackStore,
     IExternalDecoderProcessManager externalDecoderProcessManager,
     IHardwareSourceManager hardwareSourceManager,
@@ -41,6 +42,16 @@ public sealed class AeroHubHub(
     public Task GetRemoteIdObservations(int limit = 100)
     {
         return Clients.Caller.SendAsync("remote-id.observation.snapshot", remoteIdObservationStore.GetRecent(limit));
+    }
+
+    public Task GetRemoteIdFeedStatus()
+    {
+        return Clients.Caller.SendAsync("remote-id.feed.snapshot", remoteIdFeedManager.GetStatus());
+    }
+
+    public Task GetRemoteIdFeedDiagnostics(int limit = 50)
+    {
+        return Clients.Caller.SendAsync("remote-id.feed.diagnostic.snapshot", remoteIdFeedManager.GetDiagnostics(limit));
     }
 
     public Task GetSondeTracks()

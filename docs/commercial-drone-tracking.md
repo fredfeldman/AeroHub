@@ -8,10 +8,12 @@ AeroHub accepts decoded ASTM F3411-style Remote ID location reports as normalize
 - Source format: `application/x-ndjson; domain=remote-id`
 - Fixture: `fixtures/imports/remote-id/commercial-drone-sample.ndjson`
 - API trigger: `POST /api/imports/local-remote-id-json/start`
+- Live receiver: DroneAware local Web UI snapshot (`/api/detections`) plus SSE (`/events`), configured from the Commercial Drone Tracking panel
+- Feed state API: `GET /api/remote-id/feed`; connect/disconnect with `POST /api/remote-id/feed/connect` and `POST /api/remote-id/feed/disconnect`
 - Tracks: `GET /api/aircraft` and the `aircraft.batch` / `aircraft.snapshot` events
 - Message observations: `GET /api/remote-id/observations?limit=100` and the `remote-id.observation` / `remote-id.observation.snapshot` SignalR events
 
-The fixture is demonstration data, not a live receiver. Live tracking requires an external Remote ID receiver or feed adapter that supplies decoded location reports in this record shape.
+The fixture is demonstration data, not a radio receiver. The live adapter consumes DroneAware Node's decoded local Web UI output; it does not capture BLE/Wi-Fi frames itself. The DroneAware Web UI endpoints are unauthenticated LAN services, so connect only to a trusted, access-controlled receiver network. AeroHub's socket handler only connects to private RFC1918 IPv4 or IPv6 unique-local addresses; public, loopback, and link-local destinations are rejected after DNS resolution as well as for IP literals.
 
 ## Record Fields
 
@@ -30,8 +32,17 @@ The fixture is demonstration data, not a live receiver. Live tracking requires a
 - `seenSeconds`: age of the location report.
 - `sourceApp`, `sourceFormat`, and `originalTimestampUtc`: optional source provenance.
 
-Each decoded message is retained as a separate observation, including valid messages that have no position yet. The in-memory store keeps at most 1,000 recent observations. Tracks use a `RID:`-prefixed identifier and retain selected latest metadata; they appear in the shared aircraft map and Commercial Drone Tracking panel. UAS ID, session/serial, operator ID, observed radio MAC, and ADS-B fields remain distinct.
+Each decoded message is retained as a separate observation, including valid reports whose UAS ID is absent on that message. Such uncorrelated reports remain observations but do not create a track; AeroHub does not promote an observed radio MAC to a durable aircraft ID. A positioned report with a UAS ID can create a track even when the ID type is a session ID rather than a serial number. The store persists up to 1,000 recent observations in SQLite (or the JSONL test store), reloads them at startup, exports them in `remote-id-observations.jsonl`, and expires them using the track-retention window. Tracks use a `RID:`-prefixed identifier and retain selected latest metadata; they appear in the shared aircraft map and Commercial Drone Tracking panel. UAS ID, session/serial, operator ID, observed radio MAC, and ADS-B fields remain distinct.
 
 ## Validation
 
-Malformed JSON, missing UAS identity, duplicate source observation IDs, reports older than 120 seconds, and out-of-range coordinates are quarantined with import diagnostics. Repeated reports without a source observation ID are retained rather than deduplicated by matching values. Existing track-store ordering and expiry rules apply to accepted position updates.
+Malformed JSON, records with neither a UAS identity nor a message type, duplicate source observation IDs, reports older than 120 seconds by either `seenSeconds` or source timestamp, invalid/future timestamps, implausible coordinates or measurements, and stale/out-of-order track updates are diagnosed. Replayed feed events are deduplicated by a stable fingerprint of receiver scope, source MAC, message type, broadcast timestamp, identity where relevant, and position. This allows equivalent snapshot/SSE events to collapse without treating matching payload values at different times as duplicates. Feed connection failures transition to Degraded, emit diagnostics, and reconnect with bounded exponential backoff; each reconnect reloads the snapshot before reopening SSE.
+
+## Connecting a DroneAware Node
+
+1. Install/enable the DroneAware Node local Web UI on a trusted LAN.
+2. In Commercial Drone Tracking, enter its base URL (for example `http://droneaware-node:5000`), snapshot path `/api/detections`, and SSE path `/events`.
+3. Select **Connect**. Confirm the state and last-event time advance; inspect feed diagnostics if the state becomes Degraded.
+4. Select **Disconnect** to stop and clear the persisted auto-connect preference.
+
+Connecting saves the base URL and paths in AeroHub settings and enables auto-connect on backend startup. The API validates absolute HTTP(S) URLs without credentials and local absolute endpoint paths. The socket handler re-resolves and enforces the private-address policy for every connection. The base URL is an outbound connection target: do not expose the control API to untrusted clients. Restrict access to AeroHub and the DroneAware node at the network boundary.
