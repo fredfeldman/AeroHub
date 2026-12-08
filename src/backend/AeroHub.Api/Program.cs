@@ -420,20 +420,15 @@ app.MapGet("/api/storage", (IRecordStore recordStore, IClock clock) =>
 app.MapPost("/api/storage/retention/apply", (IRecordStore recordStore, IRemoteIdObservationStore observationStore, IAircraftTrackStore aircraftTrackStore, IClock clock, int messageDays = 30, int trackDays = 30, int diagnosticDays = 14) =>
 {
     var now = clock.UtcNow;
-    var result = recordStore.ApplyRetention(new StorageRetentionPolicy(messageDays, trackDays, diagnosticDays), now);
-
-    // The same cutoff the store used, so the live lists drop what it just deleted.
-    var trackCutoff = StorageRules.RetentionCutoff(now, trackDays);
-    aircraftTrackStore.PruneOlderThan(trackCutoff);
-    observationStore.PruneOlderThan(trackCutoff);
-    return result;
+    return StorageRetentionService.Apply(recordStore, aircraftTrackStore, observationStore, new StorageRetentionPolicy(messageDays, trackDays, diagnosticDays), now);
 })
 .WithName("ApplyStorageRetention")
 .WithOpenApi();
 
-app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IClock clock, CancellationToken cancellationToken, string exportName = "manual-snapshot") =>
+app.MapPost("/api/storage/export", async (IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, IRemoteIdObservationStore observationStore, IClock clock, CancellationToken cancellationToken, string exportName = "manual-snapshot") =>
 {
     await TrackFlush.TryAsync(aircraftTrackStore, TrackFlush.ExportTimeout, cancellationToken);
+    await TrackFlush.TryAsync(observationStore, TrackFlush.ExportTimeout, cancellationToken);
     return recordStore.ExportSnapshot(exportName, clock.UtcNow);
 })
 .WithName("ExportStorageSnapshot")

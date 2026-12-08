@@ -1,5 +1,6 @@
 using AeroHub.Contracts;
 using AeroHub.Core;
+using AeroHub.Infrastructure;
 
 namespace AeroHub.Api.Services;
 
@@ -11,6 +12,8 @@ namespace AeroHub.Api.Services;
 /// </summary>
 public sealed class StorageRetentionService(
     IRecordStore recordStore,
+    IAircraftTrackStore aircraftTrackStore,
+    IRemoteIdObservationStore observationStore,
     IClock clock,
     IConfiguration configuration,
     ILogger<StorageRetentionService> logger) : BackgroundService
@@ -19,6 +22,26 @@ public sealed class StorageRetentionService(
     public const int DefaultTrackDays = 30;
     public const int DefaultDiagnosticDays = 14;
     public const int DefaultIntervalHours = 6;
+
+    /// <summary>
+    /// Applies <paramref name="policy"/> to the record store, then drops the same expired
+    /// tracks and Remote ID observations from the live lists, so the console and the HTTP
+    /// endpoints don't keep showing what storage just deleted. Used by the scheduled run and
+    /// the manual endpoint alike.
+    /// </summary>
+    public static StorageRetentionResult Apply(
+        IRecordStore recordStore,
+        IAircraftTrackStore aircraftTrackStore,
+        IRemoteIdObservationStore observationStore,
+        StorageRetentionPolicy policy,
+        DateTimeOffset utcNow)
+    {
+        var result = recordStore.ApplyRetention(policy, utcNow);
+        var trackCutoff = StorageRules.RetentionCutoff(utcNow, policy.TrackRetentionDays);
+        aircraftTrackStore.PruneOlderThan(trackCutoff);
+        observationStore.PruneOlderThan(trackCutoff);
+        return result;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -45,7 +68,7 @@ public sealed class StorageRetentionService(
         {
             try
             {
-                var result = recordStore.ApplyRetention(policy, clock.UtcNow);
+                var result = Apply(recordStore, aircraftTrackStore, observationStore, policy, clock.UtcNow);
                 logger.LogInformation(
                     "Storage retention removed {Messages} messages, {Tracks} tracks and {Diagnostics} diagnostics.",
                     result.MessagesRemoved,

@@ -262,16 +262,32 @@ public sealed class JsonlRecordStore : IRecordStore
         }
     }
 
-    public bool SaveRemoteIdObservation(RemoteIdObservation observation)
+    public bool SaveRemoteIdObservation(RemoteIdObservation observation) => SaveRemoteIdObservationBatch([observation]) == 1;
+
+    /// <summary>
+    /// Adds the observations and rewrites the file once for the batch. Counts only the new
+    /// observations still kept after trimming to the newest <see cref="MaximumRemoteIdObservations"/>.
+    /// </summary>
+    public int SaveRemoteIdObservationBatch(IReadOnlyList<RemoteIdObservation> observations)
     {
         lock (_gate)
         {
-            if (!_remoteIdObservationIds.Add(observation.Id))
+            var added = new List<string>();
+
+            foreach (var observation in observations)
             {
-                return false;
+                if (_remoteIdObservationIds.Add(observation.Id))
+                {
+                    _remoteIdObservations.Add(observation);
+                    added.Add(observation.Id);
+                }
             }
 
-            _remoteIdObservations.Add(observation);
+            if (added.Count == 0)
+            {
+                return 0;
+            }
+
             _remoteIdObservations.Sort(CompareRemoteIdObservations);
             if (_remoteIdObservations.Count > MaximumRemoteIdObservations)
             {
@@ -285,7 +301,7 @@ public sealed class JsonlRecordStore : IRecordStore
             }
 
             RewriteRecords(_remoteIdObservationPath, _remoteIdObservations);
-            return true;
+            return added.Count(_remoteIdObservationIds.Contains);
         }
     }
 

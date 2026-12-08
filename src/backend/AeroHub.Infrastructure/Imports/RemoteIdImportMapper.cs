@@ -68,15 +68,11 @@ public sealed class RemoteIdImportMapper(
             return ImportRules.RejectFutureTimestamp($"Remote ID observation for {uasLabel}", record.OriginalTimestampUtc);
         }
 
-        var timestampAge = record.OriginalTimestampUtc is { } originalTimestampUtc
-            ? receivedAtUtc - originalTimestampUtc
-            : (TimeSpan?)null;
-
-        if (record.SeenSeconds is < 0 or > 120
-            || timestampAge > TimeSpan.FromSeconds(120)
-            || timestampAge < TimeSpan.FromSeconds(-30))
+        // Staleness is judged by the receiver's own age for the report (seenSeconds), not by
+        // how old its timestamp is now: an uploaded capture from yesterday is still valid data.
+        if (record.SeenSeconds is < 0 or > 120)
         {
-            return ImportOutcome.Reject("IMPORT_REMOTE_ID_STALE", $"Remote ID observation for {uasLabel} is stale or has an invalid clock age and was quarantined.");
+            return ImportOutcome.Reject("IMPORT_REMOTE_ID_STALE", $"Remote ID observation for {uasLabel} is stale or has an invalid age and was quarantined.");
         }
 
         if (hasPosition && !ImportRules.IsValidCoordinate(record.Latitude, record.Longitude))
@@ -104,7 +100,7 @@ public sealed class RemoteIdImportMapper(
 
         if (remoteIdObservationStore is not null && !remoteIdObservationStore.Add(observation))
         {
-            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Remote ID observation {observationId} was already retained and was not added again.");
+            return ImportOutcome.Reject("IMPORT_DUPLICATE_RECORD", $"Remote ID observation {observationId} was already retained, or is older than every observation kept, and was not added.");
         }
 
         if (!hasPosition)

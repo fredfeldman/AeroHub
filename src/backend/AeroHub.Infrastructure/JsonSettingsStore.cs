@@ -161,7 +161,9 @@ public sealed class JsonSettingsStore : ISettingsStore
             && uri.Scheme is "http" or "https"
             && string.IsNullOrEmpty(uri.UserInfo)
             && string.IsNullOrEmpty(uri.Query)
-            && string.IsNullOrEmpty(uri.Fragment);
+            && string.IsNullOrEmpty(uri.Fragment)
+            // The feed refuses an IP address outside the private LAN; don't save one to reconnect to.
+            && (!System.Net.IPAddress.TryParse(uri.Host, out var address) || DroneAwareLanHttpHandlerFactory.IsPermittedAddress(address));
 
         return settings with
         {

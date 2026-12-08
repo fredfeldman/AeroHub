@@ -77,7 +77,7 @@ Feeders share live aircraft as BaseStation (SBS-1) lines (MSG,1/3/4, plus MSG,6 
 ### Storage
 
 - `GET /api/storage`
-- `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`). This manual run also drops expired aircraft tracks and Remote ID observations from the live lists, and sends fresh `aircraft.snapshot` and `remote-id.observation.snapshot` events.
+- `POST /api/storage/retention/apply?messageDays=30&trackDays=30&diagnosticDays=14` (retention also runs automatically; see `storage-retention.md`). Manual and scheduled runs both drop expired aircraft tracks and Remote ID observations from the live lists, and send fresh `aircraft.snapshot` and `remote-id.observation.snapshot` events when they removed any.
 - `POST /api/storage/export?exportName=manual-snapshot` (written to a staging folder and swapped in, so a failed export keeps the previous one of that name; ingestion keeps running while it exports; it waits up to 30 s for queued track saves first)
 
 ### Planned, not implemented

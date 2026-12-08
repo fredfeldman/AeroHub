@@ -48,6 +48,12 @@ public sealed class SignalRMessageBroadcaster(
     private readonly RecentBuffer<NormalizedAviationMessage> _messages = new(RecentMessagesPerFlush);
     private readonly RecentBuffer<ImportDiagnostic> _importDiagnostics = new(RecentDiagnosticsPerFlush);
     private readonly RecentBuffer<RemoteIdObservation> _remoteIdObservations = new(RecentRemoteIdObservationsPerFlush);
+
+    // A live Remote ID feed changes its counters on every report and can reject a burst of
+    // them at once: the console gets the latest feed state, and the newest diagnostics, per tick.
+    public const int RecentRemoteIdFeedDiagnosticsPerFlush = 25;
+    private readonly CoalescingBuffer<RemoteIdFeedSnapshot> _remoteIdFeedUpdates = new();
+    private readonly RecentBuffer<RemoteIdFeedDiagnostic> _remoteIdFeedDiagnostics = new(RecentRemoteIdFeedDiagnosticsPerFlush);
     private CancellationTokenSource? _flushCts;
     private Task? _flushLoop;
 
@@ -155,6 +161,8 @@ public sealed class SignalRMessageBroadcaster(
                 await FlushRecentAsync(_messages, "message.received", message => message.Id, token).ConfigureAwait(false);
                 await FlushRecentAsync(_importDiagnostics, "import.diagnostic", diagnostic => diagnostic.Id, token).ConfigureAwait(false);
                 await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id, token).ConfigureAwait(false);
+                await FlushRemoteIdFeedUpdatesAsync(token).ConfigureAwait(false);
+                await FlushRecentAsync(_remoteIdFeedDiagnostics, "remote-id.feed.diagnostic", diagnostic => diagnostic.Id, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -173,6 +181,14 @@ public sealed class SignalRMessageBroadcaster(
         foreach (var track in _sondeUpdates.Drain())
         {
             await BroadcastAsync("sonde.updated", track, track.Serial, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task FlushRemoteIdFeedUpdatesAsync(CancellationToken cancellationToken)
+    {
+        foreach (var snapshot in _remoteIdFeedUpdates.Drain())
+        {
+            await BroadcastAsync("remote-id.feed.updated", snapshot, snapshot.Id, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -232,15 +248,9 @@ public sealed class SignalRMessageBroadcaster(
         _ = BroadcastAsync("remote-id.observation.snapshot", remoteIdObservationStore.GetRecent(100), "remote-id-observations");
     }
 
-    private void OnRemoteIdFeedStateChanged(object? sender, RemoteIdFeedSnapshot snapshot)
-    {
-        _ = BroadcastAsync("remote-id.feed.updated", snapshot, snapshot.Id);
-    }
+    private void OnRemoteIdFeedStateChanged(object? sender, RemoteIdFeedSnapshot snapshot) => _remoteIdFeedUpdates.Add(snapshot.Id, snapshot);
 
-    private void OnRemoteIdFeedDiagnosticReceived(object? sender, RemoteIdFeedDiagnostic diagnostic)
-    {
-        _ = BroadcastAsync("remote-id.feed.diagnostic", diagnostic, diagnostic.Id);
-    }
+    private void OnRemoteIdFeedDiagnosticReceived(object? sender, RemoteIdFeedDiagnostic diagnostic) => _remoteIdFeedDiagnostics.Add(diagnostic);
 
     private void OnSondeTrackUpdated(object? sender, SondeTelemetrySnapshot track)
     {

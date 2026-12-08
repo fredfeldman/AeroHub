@@ -48,7 +48,18 @@ public interface IRecordStore
 
     IReadOnlyList<SondePositionSample> GetSondePositionHistory(string serial, int limit);
 
+    /// <summary>
+    /// Saves a new observation. False when it is already saved, or is older than every
+    /// observation the store keeps and so isn't kept.
+    /// </summary>
     bool SaveRemoteIdObservation(RemoteIdObservation observation);
+
+    /// <summary>
+    /// Saves several observations, returning how many new ones were kept. Stores that can,
+    /// do it in one write; the default saves them one by one.
+    /// </summary>
+    int SaveRemoteIdObservationBatch(IReadOnlyList<RemoteIdObservation> observations) =>
+        observations.Count(SaveRemoteIdObservation);
 
     IReadOnlyList<RemoteIdObservation> GetRecentRemoteIdObservations(int limit);
 

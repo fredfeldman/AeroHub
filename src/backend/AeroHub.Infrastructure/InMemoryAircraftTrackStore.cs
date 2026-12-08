@@ -152,6 +152,8 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
 
     public void PruneOlderThan(DateTimeOffset updatedBeforeUtc)
     {
+        var pruned = 0;
+
         lock (_gate)
         {
             EnsureHydrated();
@@ -163,10 +165,15 @@ public sealed class InMemoryAircraftTrackStore(IClock clock, IRecordStore? recor
             {
                 _tracks.Remove(identifier);
                 _statusHeardAt.Remove(identifier);
+                pruned++;
             }
         }
 
-        TracksPruned?.Invoke(this, EventArgs.Empty);
+        // Only when something went: listeners resend every track.
+        if (pruned > 0)
+        {
+            TracksPruned?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public event EventHandler? TracksPruned;

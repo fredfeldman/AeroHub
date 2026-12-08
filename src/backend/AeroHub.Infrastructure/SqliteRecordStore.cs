@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroHub.Contracts;
@@ -595,8 +596,20 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
         }
     }
 
-    public bool SaveRemoteIdObservation(RemoteIdObservation observation)
+    public bool SaveRemoteIdObservation(RemoteIdObservation observation) => SaveRemoteIdObservationBatch([observation]) == 1;
+
+    /// <summary>
+    /// Saves the observations in one transaction and trims to the newest
+    /// <see cref="MaximumRemoteIdObservations"/> once. Counts only the new observations still
+    /// kept afterwards: one older than everything kept is trimmed straight away, so it isn't saved.
+    /// </summary>
+    public int SaveRemoteIdObservationBatch(IReadOnlyList<RemoteIdObservation> observations)
     {
+        if (observations.Count == 0)
+        {
+            return 0;
+        }
+
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
@@ -606,12 +619,26 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                 INSERT OR IGNORE INTO remote_id_observations (observation_id, received_at_utc, payload)
                 VALUES (@id, @receivedAtUtc, @payload);
                 """;
-            insertCommand.Parameters.AddWithValue("@id", observation.Id);
-            insertCommand.Parameters.AddWithValue("@receivedAtUtc", ToStorageTime(observation.ReceivedAtUtc));
-            insertCommand.Parameters.AddWithValue("@payload", JsonSerializer.Serialize(observation, _jsonOptions));
-            var inserted = insertCommand.ExecuteNonQuery() > 0;
+            var idParameter = insertCommand.Parameters.Add("@id", SqliteType.Text);
+            var receivedAtParameter = insertCommand.Parameters.Add("@receivedAtUtc", SqliteType.Text);
+            var payloadParameter = insertCommand.Parameters.Add("@payload", SqliteType.Text);
+            var inserted = new List<string>();
 
-            if (inserted)
+            foreach (var observation in observations)
+            {
+                idParameter.Value = observation.Id;
+                receivedAtParameter.Value = ToStorageTime(observation.ReceivedAtUtc);
+                payloadParameter.Value = JsonSerializer.Serialize(observation, _jsonOptions);
+
+                if (insertCommand.ExecuteNonQuery() > 0)
+                {
+                    inserted.Add(observation.Id);
+                }
+            }
+
+            var kept = inserted.Count;
+
+            if (inserted.Count > 0)
             {
                 using var trimCommand = _connection.CreateCommand();
                 trimCommand.Transaction = transaction;
@@ -624,11 +651,23 @@ public sealed class SqliteRecordStore : IRecordStore, IDisposable
                     );
                     """;
                 trimCommand.Parameters.AddWithValue("@maximum", MaximumRemoteIdObservations);
-                trimCommand.ExecuteNonQuery();
+
+                if (trimCommand.ExecuteNonQuery() > 0)
+                {
+                    using var existsCommand = _connection.CreateCommand();
+                    existsCommand.Transaction = transaction;
+                    existsCommand.CommandText = "SELECT EXISTS(SELECT 1 FROM remote_id_observations WHERE observation_id = @id);";
+                    var existsParameter = existsCommand.Parameters.Add("@id", SqliteType.Text);
+                    kept = inserted.Count(id =>
+                    {
+                        existsParameter.Value = id;
+                        return Convert.ToInt64(existsCommand.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+                    });
+                }
             }
 
             transaction.Commit();
-            return inserted;
+            return kept;
         }
     }
 

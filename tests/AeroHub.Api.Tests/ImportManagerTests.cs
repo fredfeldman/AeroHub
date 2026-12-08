@@ -180,13 +180,18 @@ public class ImportManagerTests
         Assert.True(trackStore.Upsert(track));
         Assert.Single(trackStore.GetCurrentTracks());
 
-        clock.UtcNow = clock.UtcNow.AddMinutes(16);
-
-        Assert.Empty(trackStore.GetCurrentTracks());
+        // Retention that removes a live track tells listeners; one that removes nothing doesn't.
         var prunedNotifications = 0;
         trackStore.TracksPruned += (_, _) => prunedNotifications++;
-        trackStore.PruneOlderThan(clock.UtcNow);
+        trackStore.PruneOlderThan(clock.UtcNow.AddMinutes(-1));
+        Assert.Equal(0, prunedNotifications);
+        trackStore.PruneOlderThan(clock.UtcNow.AddMinutes(1));
         Assert.Equal(1, prunedNotifications);
+        Assert.Empty(trackStore.GetCurrentTracks());
+
+        Assert.True(trackStore.Upsert(track with { UpdatedAtUtc = clock.UtcNow.AddSeconds(1) }));
+        clock.UtcNow = clock.UtcNow.AddMinutes(16);
+
         Assert.Empty(trackStore.GetCurrentTracks());
     }
 
