@@ -98,9 +98,19 @@ public interface IRemoteIdObservationStore
 
     IReadOnlyList<RemoteIdObservation> GetRecent(int limit);
 
+    /// <summary>
+    /// Adds a new observation. False when it is already held, or is older than every
+    /// observation kept (the newest 1,000), so it would be dropped straight away.
+    /// </summary>
     bool Add(RemoteIdObservation observation);
 
     void PruneOlderThan(DateTimeOffset receivedBeforeUtc);
+
+    /// <summary>
+    /// Completes once every observation added so far is in the record store, for reads that go
+    /// to the store directly (such as an export).
+    /// </summary>
+    Task FlushAsync() => Task.CompletedTask;
 }
 
 public interface IRemoteIdFeedManager

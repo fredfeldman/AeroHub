@@ -67,7 +67,7 @@ public class JsonlRecordStoreTests
     }
 
     [Fact]
-    public void TrackRetention_notifies_when_only_persisted_tracks_are_removed()
+    public void TrackRetention_does_not_resend_tracks_when_only_persisted_ones_are_removed()
     {
         using var testDirectory = new TemporaryDirectory();
         var recordStore = new JsonlRecordStore(testDirectory.Path);
@@ -81,7 +81,8 @@ public class JsonlRecordStoreTests
         recordStore.ApplyRetention(new StorageRetentionPolicy(30, 30, 14), now);
         trackStore.PruneOlderThan(now.AddDays(-30));
 
-        Assert.Equal(1, notifications);
+        // The expired track was never in the live list, so there is nothing to resend.
+        Assert.Equal(0, notifications);
         Assert.Empty(trackStore.GetCurrentTracks());
     }
 

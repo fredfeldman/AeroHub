@@ -21,6 +21,13 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
     private static readonly TimeSpan FutureClockTolerance = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CorrelationLifetime = TimeSpan.FromMinutes(15);
 
+    // A node that vanishes without closing the connection (power or Wi-Fi lost) leaves the
+    // stream open and silent; past this long without a line, even a ping, it reconnects.
+    public static readonly TimeSpan DefaultEventIdleTimeout = TimeSpan.FromSeconds(60);
+
+    // Unix times above this are in milliseconds: as seconds it would be the year 5138.
+    private const double MillisecondTimestampThreshold = 100_000_000_000;
+
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IClock _clock;
     private readonly IRemoteIdObservationStore _observationStore;
@@ -28,6 +35,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
     private readonly ISettingsStore _settingsStore;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly TimeSpan _eventIdleTimeout;
     private readonly List<RemoteIdFeedDiagnostic> _diagnostics = [];
     private readonly Dictionary<string, CorrelatedIdentity> _identitiesByMac = new(StringComparer.OrdinalIgnoreCase);
     private RemoteIdFeedSnapshot _snapshot;
@@ -41,8 +49,10 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         IClock clock,
         IRemoteIdObservationStore observationStore,
         IAircraftTrackStore aircraftTrackStore,
-        ISettingsStore settingsStore)
+        ISettingsStore settingsStore,
+        TimeSpan? eventIdleTimeout = null)
     {
+        _eventIdleTimeout = eventIdleTimeout ?? DefaultEventIdleTimeout;
         _httpClientFactory = httpClientFactory;
         _clock = clock;
         _observationStore = observationStore;
@@ -63,7 +73,24 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
 
         if (settings.AutoConnect && !string.IsNullOrWhiteSpace(settings.BaseUrl))
         {
-            _ = ConnectAsync(new RemoteIdFeedConnectRequest(settings.BaseUrl, settings.SnapshotPath, settings.EventsPath));
+            _ = AutoConnectAsync(settings);
+        }
+    }
+
+    /// <summary>
+    /// Reconnects to the saved feed at startup. Nobody awaits it, so a saved address that is
+    /// no longer accepted is reported on the feed's status rather than lost.
+    /// </summary>
+    private async Task AutoConnectAsync(RemoteIdFeedSettings settings)
+    {
+        try
+        {
+            await ConnectAsync(new RemoteIdFeedConnectRequest(settings.BaseUrl!, settings.SnapshotPath, settings.EventsPath));
+        }
+        catch (Exception exception) when (exception is not ObjectDisposedException)
+        {
+            SetSnapshot(GetStatus() with { State = SourceState.Failed, LastError = exception.Message });
+            AddDiagnostic("Error", "REMOTE_ID_FEED_AUTOCONNECT_FAILED", $"Could not reconnect to the saved DroneAware feed: {exception.Message}");
         }
     }
 
@@ -115,8 +142,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
                 LastError = null
             });
 
-            var currentSettings = _settingsStore.GetSettings();
-            _settingsStore.UpdateSettings(currentSettings with
+            _settingsStore.UpdateSettings(current => current with
             {
                 RemoteIdFeed = new RemoteIdFeedSettings(baseUri.ToString().TrimEnd('/'), snapshotPath, eventsPath, AutoConnect: true)
             });
@@ -145,10 +171,9 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
                 _identitiesByMac.Clear();
             }
 
-            var settings = _settingsStore.GetSettings();
-            _settingsStore.UpdateSettings(settings with
+            _settingsStore.UpdateSettings(current => current with
             {
-                RemoteIdFeed = (settings.RemoteIdFeed ?? new RemoteIdFeedSettings()) with { AutoConnect = false }
+                RemoteIdFeed = (current.RemoteIdFeed ?? new RemoteIdFeedSettings()) with { AutoConnect = false }
             });
             SetSnapshot(GetStatus() with { State = SourceState.Offline, LastError = null });
             AddDiagnostic("Info", "REMOTE_ID_FEED_DISCONNECTED", "Disconnected from the DroneAware Remote ID feed.");
@@ -220,6 +245,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         }
 
         var entryNumber = 0;
+        var staleEntries = 0;
         foreach (var entry in macs.EnumerateArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -230,17 +256,44 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
             }
 
             var sourceMac = ReadString(entry, "mac") ?? ReadString(latest, "mac");
-            ProcessEvent(latest, sourceMac, $"{uri}#macs[{entryNumber}]");
+            if (ProcessEvent(latest, sourceMac, $"{uri}#macs[{entryNumber}]", fromSnapshot: true) == EventOutcome.Stale)
+            {
+                staleEntries++;
+            }
+        }
+
+        // The snapshot lists every drone the node has heard, however long ago, and it is read
+        // again on every reconnect: old entries are skipped, with one note, not one rejection each.
+        if (staleEntries > 0)
+        {
+            AddDiagnostic("Info", "REMOTE_ID_SNAPSHOT_STALE_SKIPPED", $"Skipped {staleEntries} DroneAware snapshot entr{(staleEntries == 1 ? "y" : "ies")} older than {StaleAfter.TotalSeconds:0} s.", uri.AbsoluteUri);
         }
     }
 
     private async Task ReadEventStreamAsync(Uri uri, CancellationToken cancellationToken)
     {
+        // Restarted on every line read, so only a silent stream trips it.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idle.CancelAfter(_eventIdleTimeout);
+        try
+        {
+            await ReadEventStreamAsync(uri, idle, cancellationToken);
+        }
+        catch (OperationCanceledException) when (idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"DroneAware SSE stream sent nothing for {_eventIdleTimeout.TotalSeconds:0} s; reconnecting.");
+        }
+    }
+
+    private async Task ReadEventStreamAsync(Uri uri, CancellationTokenSource idle, CancellationToken stopping)
+    {
+        var cancellationToken = idle.Token;
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         using var response = await _httpClientFactory.CreateClient("droneaware-remote-id-events")
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
+        idle.CancelAfter(_eventIdleTimeout);
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: false);
@@ -250,8 +303,9 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
 
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            stopping.ThrowIfCancellationRequested();
             var boundedLine = await ReadBoundedLineAsync(reader, MaximumSseEventCharacters, cancellationToken);
+            idle.CancelAfter(_eventIdleTimeout);
 
             if (boundedLine.IsOversized)
             {
@@ -375,7 +429,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         {
             using var document = JsonDocument.Parse(data.ToString());
             var root = document.RootElement;
-            ProcessEvent(root, ReadString(root, "mac") ?? ReadString(root, "source_mac"), $"{uri}#event");
+            ProcessEvent(root, ReadString(root, "mac") ?? ReadString(root, "source_mac"), $"{uri}#event", fromSnapshot: false);
         }
         catch (JsonException exception)
         {
@@ -383,21 +437,22 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         }
     }
 
-    private void ProcessEvent(JsonElement root, string? sourceMac, string rawReference)
+    private EventOutcome ProcessEvent(JsonElement root, string? sourceMac, string rawReference, bool fromSnapshot)
     {
         var messageType = ReadString(root, "type", "message_type");
         if (string.IsNullOrWhiteSpace(messageType))
         {
             Reject("REMOTE_ID_MESSAGE_TYPE_MISSING", "DroneAware event is missing its Remote ID message type.", rawReference);
-            return;
+            return EventOutcome.Rejected;
         }
 
         var uasId = ReadString(root, "id", "uas_id");
         uasId = string.IsNullOrWhiteSpace(uasId) ? null : uasId.Trim();
         var idType = ReadString(root, "id_type");
         var receivedAtUtc = _clock.UtcNow;
-        var hasTimestamp = TryGetProperty(root, "t", out _) || TryGetProperty(root, "timestamp", out _) || TryGetProperty(root, "observed_at", out _);
-        var broadcastAtUtc = ReadUnixTimestamp(root, "t", "timestamp", "observed_at");
+        // A timestamp that can't be read is ignored rather than taken as stale: the format of
+        // an optional field shouldn't drop every report.
+        var broadcastAtUtc = ReadTimestamp(root, "t", "timestamp", "observed_at");
         var correlationKey = string.IsNullOrWhiteSpace(sourceMac) ? null : $"{GetFeedScope()}:{sourceMac.Trim()}";
 
         var latitude = ReadDouble(root, "lat", "latitude");
@@ -411,19 +466,18 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         if (hasPosition && (latitude is not >= -90 or > 90 || longitude is not >= -180 or > 180))
         {
             Reject("REMOTE_ID_INVALID_POSITION", "DroneAware location has invalid or incomplete coordinates.", rawReference);
-            return;
+            return EventOutcome.Rejected;
         }
 
-        if (hasTimestamp && (broadcastAtUtc is null || age > StaleAfter || age < -FutureClockTolerance))
+        if (age > StaleAfter && fromSnapshot)
         {
-            Reject("REMOTE_ID_STALE_MESSAGE", "DroneAware message is stale, has an invalid timestamp, or is too far in the future.", rawReference);
-            return;
+            return EventOutcome.Stale;
         }
 
-        if (hasPosition && (age > StaleAfter || age < -FutureClockTolerance))
+        if (age > StaleAfter || age < -FutureClockTolerance)
         {
-            Reject("REMOTE_ID_STALE_POSITION", "DroneAware location is stale or its timestamp is too far in the future.", rawReference);
-            return;
+            Reject("REMOTE_ID_STALE_MESSAGE", "DroneAware message is stale or its timestamp is too far in the future.", rawReference);
+            return EventOutcome.Rejected;
         }
 
         var speed = ReadDouble(root, "speed", "ground_speed");
@@ -443,7 +497,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
             || ReadDouble(root, "vertical_accuracy") is < 0 or > 100000)
         {
             Reject("REMOTE_ID_INVALID_MEASUREMENT", "DroneAware event contains a measurement outside accepted bounds.", rawReference);
-            return;
+            return EventOutcome.Rejected;
         }
 
         if (!string.IsNullOrWhiteSpace(uasId) && messageType.Equals("Basic ID", StringComparison.OrdinalIgnoreCase) && correlationKey is not null)
@@ -549,7 +603,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
 
         if (!_observationStore.Add(observation))
         {
-            return;
+            return EventOutcome.Duplicate;
         }
 
         if (hasPosition && trackUasId is not null)
@@ -607,6 +661,7 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
             LastEventAtUtc = receivedAtUtc,
             LastError = null
         });
+        return EventOutcome.Accepted;
     }
 
     private static Uri ValidateBaseUri(string baseUrl)
@@ -684,22 +739,39 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         return $"{ImportId}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))}";
     }
 
-    private static DateTimeOffset? ReadUnixTimestamp(JsonElement element, params string[] names)
+    /// <summary>
+    /// Reads the first of <paramref name="names"/> that holds a usable time: Unix seconds or
+    /// milliseconds (as a number or numeric string), or an ISO 8601 string. A time without an
+    /// offset is taken as UTC.
+    /// </summary>
+    private static DateTimeOffset? ReadTimestamp(JsonElement element, params string[] names)
     {
-        var seconds = ReadDouble(element, names);
-        if (seconds is not { } value || value < 0 || value > 253402300799)
+        foreach (var name in names)
         {
-            return null;
+            if (!TryGetProperty(element, name, out var value))
+            {
+                continue;
+            }
+
+            if (ReadDouble(element, name) is { } number)
+            {
+                var milliseconds = number >= MillisecondTimestampThreshold ? number : number * 1000;
+                if (milliseconds >= 0 && milliseconds <= 253402300799999)
+                {
+                    return DateTimeOffset.FromUnixTimeMilliseconds((long)milliseconds);
+                }
+
+                continue;
+            }
+
+            if (value.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+            {
+                return parsed;
+            }
         }
 
-        try
-        {
-            return DateTimeOffset.FromUnixTimeMilliseconds((long)(value * 1000));
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return null;
-        }
+        return null;
     }
 
     private static string? ReadString(JsonElement element, params string[] names)
@@ -873,6 +945,14 @@ public sealed class DroneAwareRemoteIdFeedManager : IRemoteIdFeedManager, IDispo
         {
             _lifecycleGate.Release();
         }
+    }
+
+    private enum EventOutcome
+    {
+        Accepted,
+        Rejected,
+        Duplicate,
+        Stale,
     }
 
     private sealed record CorrelatedIdentity(string UasId, string? UasIdType, string? UaType, DateTimeOffset ExpiresAtUtc);

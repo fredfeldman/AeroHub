@@ -3,21 +3,26 @@ using AeroHub.Core;
 
 namespace AeroHub.Infrastructure;
 
-public sealed class InMemoryRemoteIdObservationStore : IRemoteIdObservationStore
+/// <summary>
+/// The newest 1,000 Remote ID observations, in memory and (with a record store) saved in the
+/// background. The record store keeps the same newest 1,000, so this list decides what is new.
+/// </summary>
+public sealed class InMemoryRemoteIdObservationStore : IRemoteIdObservationStore, IDisposable
 {
     private const int MaximumObservations = 1000;
     private readonly object _gate = new();
     private readonly List<RemoteIdObservation> _observations = [];
     private readonly HashSet<string> _observationIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly IRecordStore? _recordStore;
+    private readonly RemoteIdObservationWriter? _writer;
 
     public InMemoryRemoteIdObservationStore(IRecordStore? recordStore = null)
     {
-        _recordStore = recordStore;
         if (recordStore is null)
         {
             return;
         }
+
+        _writer = new RemoteIdObservationWriter(recordStore);
 
         foreach (var observation in recordStore.GetRecentRemoteIdObservations(MaximumObservations).Reverse())
         {
@@ -55,12 +60,15 @@ public sealed class InMemoryRemoteIdObservationStore : IRemoteIdObservationStore
                 return false;
             }
 
-            if (_recordStore is not null && !_recordStore.SaveRemoteIdObservation(observation))
+            // Older than everything kept when the list is full: it would be trimmed at once,
+            // here and in the record store, so it isn't accepted.
+            if (_observations.Count >= MaximumObservations && CompareByReceivedAt(observation, _observations[0]) < 0)
             {
                 return false;
             }
 
             _observationIds.Add(observation.Id);
+            _writer?.Enqueue(observation);
 
             _observations.Add(observation);
             _observations.Sort(CompareByReceivedAt);
@@ -100,6 +108,11 @@ public sealed class InMemoryRemoteIdObservationStore : IRemoteIdObservationStore
             SnapshotChanged?.Invoke(this, EventArgs.Empty);
         }
     }
+
+    public Task FlushAsync() => _writer?.FlushAsync() ?? Task.CompletedTask;
+
+    /// <summary>Saves whatever is still queued before the app exits.</summary>
+    public void Dispose() => _writer?.Dispose();
 
     private static int CompareByReceivedAt(RemoteIdObservation left, RemoteIdObservation right)
     {

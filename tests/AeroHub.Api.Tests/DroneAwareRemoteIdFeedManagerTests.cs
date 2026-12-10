@@ -209,7 +209,9 @@ public sealed class DroneAwareRemoteIdFeedManagerTests
         Assert.Empty(tracks.GetCurrentTracks());
         var locationObservation = Assert.Single(observations.GetRecent(10));
         Assert.Null(locationObservation.UasId);
-        Assert.Contains(manager.GetDiagnostics(10), item => item.Code == "REMOTE_ID_STALE_MESSAGE");
+        // An old snapshot entry is skipped with a note, not counted as a rejection.
+        Assert.Contains(manager.GetDiagnostics(10), item => item.Code == "REMOTE_ID_SNAPSHOT_STALE_SKIPPED");
+        Assert.Equal(0, manager.GetStatus().RejectedObservations);
         await manager.DisconnectAsync();
     }
 
