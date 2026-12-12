@@ -328,6 +328,20 @@ export type RemoteIdFeedForm = {
   eventsPath: string
 }
 
+/** The StratoTrace radiosonde feed. */
+export type SondeFeedStatus = {
+  id: string
+  state: SourceState
+  baseUrl?: string
+  acceptedFrames: number
+  rejectedFrames: number
+  connectedAtUtc?: string
+  lastFrameAtUtc?: string
+  lastError?: string
+}
+
+export type SondeFeedDiagnostic = RemoteIdFeedDiagnostic
+
 export type SondeTrack = {
   serial: string
   updatedAtUtc: string

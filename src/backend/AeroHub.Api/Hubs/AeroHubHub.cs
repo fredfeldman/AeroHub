@@ -11,6 +11,7 @@ public sealed class AeroHubHub(
     IRemoteIdObservationStore remoteIdObservationStore,
     IRemoteIdFeedManager remoteIdFeedManager,
     ISondeTrackStore sondeTrackStore,
+    ISondeFeedManager sondeFeedManager,
     IExternalDecoderProcessManager externalDecoderProcessManager,
     IHardwareSourceManager hardwareSourceManager,
     IWefaxReplayService wefaxReplayService,
@@ -52,6 +53,16 @@ public sealed class AeroHubHub(
     public Task GetRemoteIdFeedDiagnostics(int limit = 50)
     {
         return Clients.Caller.SendAsync("remote-id.feed.diagnostic.snapshot", remoteIdFeedManager.GetDiagnostics(limit));
+    }
+
+    public Task GetSondeFeedStatus()
+    {
+        return Clients.Caller.SendAsync("sonde.feed.snapshot", sondeFeedManager.GetStatus());
+    }
+
+    public Task GetSondeFeedDiagnostics(int limit = 50)
+    {
+        return Clients.Caller.SendAsync("sonde.feed.diagnostic.snapshot", sondeFeedManager.GetDiagnostics(limit));
     }
 
     public Task GetSondeTracks()

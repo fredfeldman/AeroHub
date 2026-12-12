@@ -138,7 +138,8 @@ public sealed class JsonSettingsStore : ISettingsStore
             ExternalDecoders: Usable(input.ExternalDecoders ?? [], decoder => decoder.ProcessId)
                 .Select(decoder => decoder with { ExecutablePath = decoder.ExecutablePath ?? string.Empty, Arguments = decoder.Arguments ?? string.Empty })
                 .ToArray(),
-            RemoteIdFeed: SanitizeRemoteIdFeed(input.RemoteIdFeed, defaults.RemoteIdFeed ?? new RemoteIdFeedSettings())
+            RemoteIdFeed: SanitizeRemoteIdFeed(input.RemoteIdFeed, defaults.RemoteIdFeed ?? new RemoteIdFeedSettings()),
+            SondeFeed: SanitizeSondeFeed(input.SondeFeed)
         );
     }
 
@@ -151,6 +152,22 @@ public sealed class JsonSettingsStore : ISettingsStore
             .GroupBy(entry => id(entry)!, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.Last())
             .ToArray();
+
+    private static SondeFeedSettings SanitizeSondeFeed(SondeFeedSettings? settings)
+    {
+        settings ??= new SondeFeedSettings();
+        var baseUrl = string.IsNullOrWhiteSpace(settings.BaseUrl) ? null : settings.BaseUrl.Trim().TrimEnd('/');
+        var validBaseUrl = baseUrl is not null
+            && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https"
+            && string.IsNullOrEmpty(uri.UserInfo)
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment)
+            // The feed refuses an IP address outside this computer and the private LAN.
+            && (!System.Net.IPAddress.TryParse(uri.Host, out var address) || DroneAwareLanHttpHandlerFactory.IsPermittedAddress(address, allowLoopback: true));
+
+        return new SondeFeedSettings(validBaseUrl ? baseUrl : null, settings.AutoConnect && validBaseUrl);
+    }
 
     private static RemoteIdFeedSettings SanitizeRemoteIdFeed(RemoteIdFeedSettings? settings, RemoteIdFeedSettings defaults)
     {

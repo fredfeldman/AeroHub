@@ -34,6 +34,10 @@ Requests a manager refuses (unknown ID, an import already running, a decoder mis
 - `POST /api/remote-id/feed/disconnect`: stop the feed and turn off auto-connect.
 - `GET /api/sondes`: current radiosonde tracks.
 - `GET /api/sondes/{serial}/history?limit=300`: stored position history for one sonde.
+- `GET /api/sondes/feed`: StratoTrace sonde-feed state and counters.
+- `GET /api/sondes/feed/diagnostics?limit=50`: feed connection and record-validation diagnostics.
+- `POST /api/sondes/feed/connect`: connect to a StratoTrace feed (body `{ baseUrl }`; the address must be on this computer or the private LAN). AeroHub reads StratoTrace's `GET /api/sondes` snapshot (radiosonde import records), then its `GET /events` server-sent `sonde` events, and reconnects with back-off, rereading the snapshot each time. A refused address returns 400.
+- `POST /api/sondes/feed/disconnect`: stop the feed and turn off auto-connect.
 - `GET /api/navaids`: navigation aids for the map.
 
 ### Sources, settings and decoders
@@ -100,6 +104,8 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 | `GetRemoteIdFeedStatus()` | `remote-id.feed.snapshot` |
 | `GetRemoteIdFeedDiagnostics(limit = 50)` | `remote-id.feed.diagnostic.snapshot` |
 | `GetSondeTracks()` | `sonde.snapshot` |
+| `GetSondeFeedStatus()` | `sonde.feed.snapshot` |
+| `GetSondeFeedDiagnostics(limit = 50)` | `sonde.feed.diagnostic.snapshot` |
 | `GetExternalDecoderProcesses()` | `external.snapshot` |
 | `GetExternalDecoderDiagnostics(limit = 50)` | `external.diagnostic.snapshot` |
 | `GetWefaxState()` | `wefax.state` |
@@ -119,6 +125,7 @@ JSON payloads use camelCase, enums as strings, and omit null properties.
 - `remote-id.observation`: one decoded Remote ID observation.
 - `remote-id.observation.snapshot`, `aircraft.snapshot`: also broadcast to everyone when retention removes observations or tracks, so clients replace their lists.
 - `remote-id.feed.updated`, `remote-id.feed.diagnostic`: DroneAware feed state and diagnostics.
+- `sonde.feed.updated`, `sonde.feed.diagnostic`: StratoTrace feed state and diagnostics, sent on the 250 ms tick: the latest feed state and at most the newest 25 diagnostics per tick, since the counters change with every frame.
 - `sonde.updated`: one radiosonde track changed. Sent on the 250 ms tick with only the latest telemetry per sonde, so a large radiosonde import does not flood clients.
 - `import.updated`, `import.diagnostic`: import state and diagnostics.
 - `dump1090.updated`, `dump1090.diagnostic`: dump1090 connection state and diagnostics. Quarantined aircraft are summarised as one diagnostic per reason, at most once a minute; positions that haven't changed are not reported.

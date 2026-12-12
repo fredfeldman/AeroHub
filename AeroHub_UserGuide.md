@@ -201,7 +201,18 @@ For field definitions and validation behavior, see [docs/commercial-drone-tracki
 
 Select **Start RadioSonde Import** to load the bundled telemetry sample. The RadioSonde Telemetry panel shows available serial/type, altitude, ascent rate, temperature, humidity, pressure, frequency, frame number, RSSI, and burst state. Its import includes example rejected records so the import diagnostics can demonstrate validation and quarantine behavior.
 
-The sample import does not tune an SDR or receive a radiosonde transmission. Live reception requires an implemented receiver/decoder input that supplies compatible decoded telemetry.
+The sample import does not tune an SDR or receive a radiosonde transmission. For live sondes, connect to StratoTrace.
+
+### StratoTrace receiver feed
+
+[StratoTrace](https://github.com/fredfeldman/StratoTrace) receives and decodes radiosondes with an SDR. It can share every sonde it decodes with AeroHub:
+
+1. In StratoTrace, open **Settings** and turn on **Share decoded sondes with AeroHub**. Its status line shows the address, `http://localhost:5158` by default. If AeroHub runs on another computer, also turn on **Allow AeroHub on other computers on my network to connect** and use that computer's name or private IP address.
+2. In AeroHub's **RadioSonde Telemetry** panel, enter the address under **StratoTrace Receiver Feed** and select **Connect**.
+
+AeroHub reads the latest frame of each sonde StratoTrace has heard, then receives each new frame as it is decoded. The feed shows **Online** with accepted and rejected frame counts. The address is saved, and AeroHub reconnects automatically after either program restarts; while StratoTrace is closed the feed shows **Degraded** and keeps retrying. **Disconnect** stops the feed and turns off automatic reconnecting.
+
+Only addresses on this computer or a private network (10.x, 172.16-31.x, 192.168.x, fd00::/8) are accepted. Frames with invalid coordinates, a failed CRC, or a timestamp more than 5 minutes ahead of this computer's clock are rejected and listed in the feed diagnostics. Sondes from StratoTrace show `StratoTrace` as their source.
 
 ## 12. Imports and Diagnostics
 
@@ -277,6 +288,10 @@ The local API uses `http://localhost:5157` for the packaged app and the document
 | `POST /api/remote-id/feed/connect` | Connect to a DroneAware local Web UI; body includes `baseUrl`, optional `snapshotPath`, and optional `eventsPath`. |
 | `POST /api/remote-id/feed/disconnect` | Disconnect and disable feed auto-connect. |
 | `GET /api/sondes` | Current radiosonde tracks. |
+| `GET /api/sondes/feed` | StratoTrace sonde-feed connection state and counters. |
+| `GET /api/sondes/feed/diagnostics?limit=50` | Recent StratoTrace feed diagnostics. |
+| `POST /api/sondes/feed/connect` | Connect to a StratoTrace feed; body `{ baseUrl }`, e.g. `http://localhost:5158`. |
+| `POST /api/sondes/feed/disconnect` | Disconnect and disable feed auto-connect. |
 | `GET /api/navaids?maxDistanceMiles=200` | Navigation-aid catalog entries. |
 | `GET /api/storage` | Storage counts and bytes used. |
 | `GET /api/settings` | Saved decoder settings. |

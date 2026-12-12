@@ -1,5 +1,5 @@
 #define MyAppName "AeroHub"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "AeroHub"
 #define MyAppExeName "AeroHub.Api.exe"
 

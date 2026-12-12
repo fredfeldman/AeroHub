@@ -29,6 +29,8 @@ import type {
   RemoteIdFeedStatus,
   RemoteIdObservation,
   RuntimeSource,
+  SondeFeedDiagnostic,
+  SondeFeedStatus,
   SondeTrack,
   StorageSnapshot,
   StreamMetrics,
@@ -52,7 +54,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
     live.operatorDiagnostics, live.catalog, live.importDiagnostics, live.messages, live.streamMetrics,
     live.aircraftTracks, live.remoteIdObservations, live.remoteIdFeedStatus, live.remoteIdFeedDiagnostics, live.externalProcesses, live.externalDiagnostics,
     live.wefaxState, live.storageSnapshot, live.hardwareSources, live.hardwareDiagnostics,
-    live.dump1090Status, live.dump1090Diagnostics, live.sondeTracks, live.navaids, live.feeders,
+    live.dump1090Status, live.dump1090Diagnostics, live.sondeTracks, live.sondeFeedStatus, live.sondeFeedDiagnostics, live.navaids, live.feeders,
     live.feederDiagnostics, live.decoderSettings,
   ] as Store<unknown>[]
 
@@ -70,7 +72,7 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
 
   const same = <T,>(value: T) => value
 
-  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, remoteIdFeed, remoteIdFeedDiagnostics, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings, alerts] = await Promise.all([
+  const [health, operator, sources, decoders, imports, importDiagnostics, messages, streamMetrics, aircraft, remoteIdObservations, remoteIdFeed, remoteIdFeedDiagnostics, external, externalDiagnostics, wefax, storage, hardwareSources, hardwareDiagnostics, dump1090Status, dump1090Diagnostics, sondes, navaids, feeders, feederDiagnostics, settings, alerts, sondeFeed, sondeFeedDiagnostics] = await Promise.all([
     requireJson<HealthStatus>('/api/health', signal),
     getJson<OperatorDiagnostics>('/api/diagnostics/operator', signal),
     getJson<RuntimeSource[]>('/api/sources', signal),
@@ -97,6 +99,8 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
     getJson<FeederDiagnostic[]>('/api/feeders/diagnostics', signal),
     getJson<DecoderSettings>('/api/settings', signal),
     getJson<AircraftAlert[]>('/api/alerts', signal),
+    getJson<SondeFeedStatus>('/api/sondes/feed', signal),
+    getJson<SondeFeedDiagnostic[]>('/api/sondes/feed/diagnostics', signal),
   ])
 
   apply(live.operatorDiagnostics, operator, same)
@@ -120,6 +124,8 @@ export async function loadStartupState(live: LiveStores, signal: AbortSignal): P
   apply(live.dump1090Status, dump1090Status, same)
   apply(live.dump1090Diagnostics, dump1090Diagnostics, sortDiagnostics)
   apply(live.sondeTracks, sondes, sortSondeTracks)
+  apply(live.sondeFeedStatus, sondeFeed, same)
+  apply(live.sondeFeedDiagnostics, sondeFeedDiagnostics, sortRemoteIdFeedDiagnostics)
   apply(live.navaids, navaids, same)
   apply(live.feeders, feeders, same)
   apply(live.feederDiagnostics, feederDiagnostics, sortFeederDiagnostics)

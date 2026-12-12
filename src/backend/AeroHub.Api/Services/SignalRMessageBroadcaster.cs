@@ -13,6 +13,7 @@ public sealed class SignalRMessageBroadcaster(
     IRemoteIdObservationStore remoteIdObservationStore,
     IRemoteIdFeedManager remoteIdFeedManager,
     ISondeTrackStore sondeTrackStore,
+    ISondeFeedManager sondeFeedManager,
     IExternalDecoderProcessManager externalDecoderProcessManager,
     IHardwareSourceManager hardwareSourceManager,
     IWefaxReplayService wefaxReplayService,
@@ -54,6 +55,10 @@ public sealed class SignalRMessageBroadcaster(
     public const int RecentRemoteIdFeedDiagnosticsPerFlush = 25;
     private readonly CoalescingBuffer<RemoteIdFeedSnapshot> _remoteIdFeedUpdates = new();
     private readonly RecentBuffer<RemoteIdFeedDiagnostic> _remoteIdFeedDiagnostics = new(RecentRemoteIdFeedDiagnosticsPerFlush);
+
+    // The StratoTrace sonde feed likewise updates its counters on every frame.
+    private readonly CoalescingBuffer<SondeFeedSnapshot> _sondeFeedUpdates = new();
+    private readonly RecentBuffer<SondeFeedDiagnostic> _sondeFeedDiagnostics = new(RecentRemoteIdFeedDiagnosticsPerFlush);
     private CancellationTokenSource? _flushCts;
     private Task? _flushLoop;
 
@@ -79,6 +84,8 @@ public sealed class SignalRMessageBroadcaster(
         remoteIdFeedManager.StateChanged += OnRemoteIdFeedStateChanged;
         remoteIdFeedManager.DiagnosticReceived += OnRemoteIdFeedDiagnosticReceived;
         sondeTrackStore.TrackUpdated += OnSondeTrackUpdated;
+        sondeFeedManager.StateChanged += OnSondeFeedStateChanged;
+        sondeFeedManager.DiagnosticReceived += OnSondeFeedDiagnosticReceived;
         externalDecoderProcessManager.DiagnosticReceived += OnExternalDecoderDiagnosticReceived;
         externalDecoderProcessManager.ProcessStateChanged += OnExternalDecoderProcessStateChanged;
         hardwareSourceManager.DiagnosticReceived += OnHardwareSourceDiagnosticReceived;
@@ -110,6 +117,8 @@ public sealed class SignalRMessageBroadcaster(
         remoteIdFeedManager.StateChanged -= OnRemoteIdFeedStateChanged;
         remoteIdFeedManager.DiagnosticReceived -= OnRemoteIdFeedDiagnosticReceived;
         sondeTrackStore.TrackUpdated -= OnSondeTrackUpdated;
+        sondeFeedManager.StateChanged -= OnSondeFeedStateChanged;
+        sondeFeedManager.DiagnosticReceived -= OnSondeFeedDiagnosticReceived;
         externalDecoderProcessManager.DiagnosticReceived -= OnExternalDecoderDiagnosticReceived;
         externalDecoderProcessManager.ProcessStateChanged -= OnExternalDecoderProcessStateChanged;
         hardwareSourceManager.DiagnosticReceived -= OnHardwareSourceDiagnosticReceived;
@@ -163,6 +172,12 @@ public sealed class SignalRMessageBroadcaster(
                 await FlushRecentAsync(_remoteIdObservations, "remote-id.observation", observation => observation.Id, token).ConfigureAwait(false);
                 await FlushRemoteIdFeedUpdatesAsync(token).ConfigureAwait(false);
                 await FlushRecentAsync(_remoteIdFeedDiagnostics, "remote-id.feed.diagnostic", diagnostic => diagnostic.Id, token).ConfigureAwait(false);
+                foreach (var snapshot in _sondeFeedUpdates.Drain())
+                {
+                    await BroadcastAsync("sonde.feed.updated", snapshot, snapshot.Id, token).ConfigureAwait(false);
+                }
+
+                await FlushRecentAsync(_sondeFeedDiagnostics, "sonde.feed.diagnostic", diagnostic => diagnostic.Id, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -251,6 +266,10 @@ public sealed class SignalRMessageBroadcaster(
     private void OnRemoteIdFeedStateChanged(object? sender, RemoteIdFeedSnapshot snapshot) => _remoteIdFeedUpdates.Add(snapshot.Id, snapshot);
 
     private void OnRemoteIdFeedDiagnosticReceived(object? sender, RemoteIdFeedDiagnostic diagnostic) => _remoteIdFeedDiagnostics.Add(diagnostic);
+
+    private void OnSondeFeedStateChanged(object? sender, SondeFeedSnapshot snapshot) => _sondeFeedUpdates.Add(snapshot.Id, snapshot);
+
+    private void OnSondeFeedDiagnosticReceived(object? sender, SondeFeedDiagnostic diagnostic) => _sondeFeedDiagnostics.Add(diagnostic);
 
     private void OnSondeTrackUpdated(object? sender, SondeTelemetrySnapshot track)
     {

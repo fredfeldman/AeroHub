@@ -138,6 +138,16 @@ describe('registerHubHandlers', () => {
     expect(stores.remoteIdFeedDiagnostics.get().map((item) => item.id)).toEqual(['d2', 'd1'])
   })
 
+  it('stores StratoTrace sonde feed state and keeps its diagnostics newest first', () => {
+    const { stores, emit } = setup()
+    emit('sonde.feed.updated', { id: 'stratotrace-sonde-feed', state: 'Online', baseUrl: 'http://localhost:5158', acceptedFrames: 12, rejectedFrames: 0 })
+    emit('sonde.feed.diagnostic', { id: 's1', occurredAtUtc: '2026-12-10T12:00:00Z', severity: 'Info', code: 'SONDE_FEED_CONNECTING', message: 'connecting' })
+    emit('sonde.feed.diagnostic', { id: 's2', occurredAtUtc: '2026-12-10T12:00:01Z', severity: 'Info', code: 'SONDE_FEED_CONNECTED', message: 'ok' })
+
+    expect(stores.sondeFeedStatus.get()?.acceptedFrames).toBe(12)
+    expect(stores.sondeFeedDiagnostics.get().map((item) => item.id)).toEqual(['s2', 's1'])
+  })
+
   it('pushes spectrum frames to the RF stream, not a React store', () => {
     const { stores, emit } = setup()
     const frame = { bins: [1, 2, 3] }

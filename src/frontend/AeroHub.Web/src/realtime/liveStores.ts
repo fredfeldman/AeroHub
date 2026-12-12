@@ -18,6 +18,8 @@ import type {
   OperatorDiagnostics,
   RemoteIdObservation,
   RuntimeCatalog,
+  SondeFeedDiagnostic,
+  SondeFeedStatus,
   SondeTrack,
   StorageSnapshot,
   StreamMetrics,
@@ -44,6 +46,8 @@ export type LiveStores = {
   remoteIdFeedStatus: Store<RemoteIdFeedStatus | null>
   remoteIdFeedDiagnostics: Store<RemoteIdFeedDiagnostic[]>
   sondeTracks: Store<SondeTrack[]>
+  sondeFeedStatus: Store<SondeFeedStatus | null>
+  sondeFeedDiagnostics: Store<SondeFeedDiagnostic[]>
   externalProcesses: Store<ExternalDecoderProcess[]>
   externalDiagnostics: Store<ExternalDecoderDiagnostic[]>
   wefaxState: Store<WefaxDecoderState | null>
@@ -85,6 +89,8 @@ export function createLiveStores(): LiveStores {
     remoteIdFeedStatus: createStore<RemoteIdFeedStatus | null>(null),
     remoteIdFeedDiagnostics: createStore<RemoteIdFeedDiagnostic[]>([]),
     sondeTracks: createStore<SondeTrack[]>([]),
+    sondeFeedStatus: createStore<SondeFeedStatus | null>(null),
+    sondeFeedDiagnostics: createStore<SondeFeedDiagnostic[]>([]),
     externalProcesses: createStore<ExternalDecoderProcess[]>([]),
     externalDiagnostics: createStore<ExternalDecoderDiagnostic[]>([]),
     wefaxState: createStore<WefaxDecoderState | null>(null),

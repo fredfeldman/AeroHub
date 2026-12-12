@@ -154,6 +154,27 @@ public sealed record RemoteIdFeedDiagnostic(
     string Message,
     string? RawReference);
 
+public sealed record SondeFeedConnectRequest(string BaseUrl);
+
+/// <summary>State of the StratoTrace sonde feed.</summary>
+public sealed record SondeFeedSnapshot(
+    string Id,
+    SourceState State,
+    string? BaseUrl,
+    long AcceptedFrames,
+    long RejectedFrames,
+    DateTimeOffset? ConnectedAtUtc,
+    DateTimeOffset? LastFrameAtUtc,
+    string? LastError);
+
+public sealed record SondeFeedDiagnostic(
+    string Id,
+    DateTimeOffset OccurredAtUtc,
+    string Severity,
+    string Code,
+    string Message,
+    string? RawReference);
+
 public sealed record AircraftPositionSample(
     string AircraftIdentifier,
     DateTimeOffset RecordedAtUtc,

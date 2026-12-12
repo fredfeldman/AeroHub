@@ -21,6 +21,11 @@ public sealed record RemoteIdFeedSettings(
     string EventsPath = "/events",
     bool AutoConnect = false);
 
+/// <summary>A StratoTrace sonde feed: StratoTrace serves decoded radiosondes over HTTP.</summary>
+public sealed record SondeFeedSettings(
+    string? BaseUrl = null,
+    bool AutoConnect = false);
+
 public sealed record FeederSettings(
     string FeederId,
     string Host,
@@ -62,7 +67,8 @@ public sealed record DecoderSettings(
     int StaleTrackTimeoutMinutes = 15,
     string MinimumConfidenceFilter = "Unknown",
     IReadOnlyList<ExternalDecoderSettings>? ExternalDecoders = null,
-    RemoteIdFeedSettings? RemoteIdFeed = null)
+    RemoteIdFeedSettings? RemoteIdFeed = null,
+    SondeFeedSettings? SondeFeed = null)
 {
     public DecoderSettings() : this(
         Wefax: new WefaxDecoderSettings(),
@@ -85,7 +91,8 @@ public sealed record DecoderSettings(
         ],
         StaleTrackTimeoutMinutes: 15,
         MinimumConfidenceFilter: "Unknown",
-        RemoteIdFeed: new RemoteIdFeedSettings())
+        RemoteIdFeed: new RemoteIdFeedSettings(),
+        SondeFeed: new SondeFeedSettings())
     {
     }
 }

@@ -52,6 +52,11 @@ builder.Services.AddHttpClient("droneaware-remote-id-snapshot", client => client
 builder.Services.AddHttpClient("droneaware-remote-id-events", client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => DroneAwareLanHttpHandlerFactory.Create());
 builder.Services.AddSingleton<IRemoteIdFeedManager, DroneAwareRemoteIdFeedManager>();
+builder.Services.AddHttpClient(StratoTraceSondeFeedManager.SnapshotClientName, client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => DroneAwareLanHttpHandlerFactory.Create(allowLoopback: true));
+builder.Services.AddHttpClient(StratoTraceSondeFeedManager.EventsClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(() => DroneAwareLanHttpHandlerFactory.Create(allowLoopback: true));
+builder.Services.AddSingleton<ISondeFeedManager, StratoTraceSondeFeedManager>();
 builder.Services.AddSingleton<IAircraftRegistryLookup, AircraftRegistryLookup>();
 builder.Services.AddSingleton<ISondeTrackStore, InMemorySondeTrackStore>();
 builder.Services.AddSingleton<INavaidService, StaticNavaidService>();
@@ -124,6 +129,7 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "hardware-sources",
             "rtl-tcp-source",
             "radiosonde-track-import",
+            "stratotrace-sonde-feed",
             "navaids-catalog",
             "sbs-feeder",
             "external-decoder-processes",
@@ -232,6 +238,25 @@ app.MapPost("/api/remote-id/feed/connect", async (RemoteIdFeedConnectRequest req
 app.MapPost("/api/remote-id/feed/disconnect", async (IRemoteIdFeedManager feedManager, CancellationToken cancellationToken) =>
     await feedManager.DisconnectAsync(cancellationToken))
 .WithName("DisconnectRemoteIdFeed")
+.WithOpenApi();
+
+app.MapGet("/api/sondes/feed", (ISondeFeedManager feedManager) => feedManager.GetStatus())
+.WithName("GetSondeFeedStatus")
+.WithOpenApi();
+
+app.MapGet("/api/sondes/feed/diagnostics", (ISondeFeedManager feedManager, int limit = 50) => feedManager.GetDiagnostics(limit))
+.WithName("GetSondeFeedDiagnostics")
+.WithOpenApi();
+
+// A bad address is an InvalidOperationException, which UseOperatorErrors returns as a 400.
+app.MapPost("/api/sondes/feed/connect", async (SondeFeedConnectRequest request, ISondeFeedManager feedManager, CancellationToken cancellationToken) =>
+    await feedManager.ConnectAsync(request, cancellationToken))
+.WithName("ConnectSondeFeed")
+.WithOpenApi();
+
+app.MapPost("/api/sondes/feed/disconnect", async (ISondeFeedManager feedManager, CancellationToken cancellationToken) =>
+    await feedManager.DisconnectAsync(cancellationToken))
+.WithName("DisconnectSondeFeed")
 .WithOpenApi();
 
 app.MapGet("/api/aircraft/{aircraftIdentifier}/history", async (string aircraftIdentifier, IRecordStore recordStore, IAircraftTrackStore aircraftTrackStore, CancellationToken cancellationToken, int limit = 300) =>

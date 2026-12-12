@@ -128,6 +128,21 @@ public interface IRemoteIdFeedManager
     Task<RemoteIdFeedSnapshot> DisconnectAsync(CancellationToken cancellationToken = default);
 }
 
+public interface ISondeFeedManager
+{
+    event EventHandler<SondeFeedSnapshot>? StateChanged;
+
+    event EventHandler<SondeFeedDiagnostic>? DiagnosticReceived;
+
+    SondeFeedSnapshot GetStatus();
+
+    IReadOnlyList<SondeFeedDiagnostic> GetDiagnostics(int limit);
+
+    Task<SondeFeedSnapshot> ConnectAsync(SondeFeedConnectRequest request, CancellationToken cancellationToken = default);
+
+    Task<SondeFeedSnapshot> DisconnectAsync(CancellationToken cancellationToken = default);
+}
+
 public interface ISondeTrackStore
 {
     event EventHandler<SondeTelemetrySnapshot>? TrackUpdated;
