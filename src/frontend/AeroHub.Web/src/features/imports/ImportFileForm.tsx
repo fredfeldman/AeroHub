@@ -11,6 +11,7 @@ const UPLOAD_TARGETS: Array<{ label: string; job: ImportJob }> = [
   { label: 'RadioSonde JSON', job: IMPORT_JOBS.radiosonde },
   { label: 'dumphfdl JSON', job: externalDecoderImportJob('sample-dumphfdl-json', 'dumphfdl') },
   { label: 'dumpvdl2 JSON', job: externalDecoderImportJob('sample-dumpvdl2-json', 'dumpvdl2') },
+  { label: 'acarsdec JSON', job: externalDecoderImportJob('sample-acarsdec-json', 'acarsdec') },
 ].map((target) => ({ ...target, job: { ...target.job, statusKey: 'upload' } }))
 
 /** Picks an import type and a local NDJSON file, then streams the file through that import. */

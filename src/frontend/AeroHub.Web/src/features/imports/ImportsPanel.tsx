@@ -19,6 +19,7 @@ function ImportButton({ job, label }: { job: ImportJob; label: string }) {
 
 const DUMPHFDL = externalDecoderImportJob('sample-dumphfdl-json', 'dumphfdl')
 const DUMPVDL2 = externalDecoderImportJob('sample-dumpvdl2-json', 'dumpvdl2')
+const ACARSDEC = externalDecoderImportJob('sample-acarsdec-json', 'acarsdec')
 
 export function ImportsPanel() {
   const live = useLiveStores()
@@ -45,6 +46,9 @@ export function ImportsPanel() {
         </button>
         <button className="action secondary" type="button" onClick={() => runImport(live, DUMPVDL2)}>
           Import dumpvdl2
+        </button>
+        <button className="action secondary" type="button" onClick={() => runImport(live, ACARSDEC)}>
+          Import acarsdec
         </button>
       </div>
       <p className="panel-copy status-line">{externalStatus}</p>

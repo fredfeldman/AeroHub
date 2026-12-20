@@ -11,7 +11,7 @@ public sealed record ExternalDecoderProcessSnapshot(
     DateTimeOffset? LastStartedAtUtc,
     DateTimeOffset? LastStoppedAtUtc,
     string? LastError,
-    // True for decoders AeroHub can launch itself (dumphfdl, dumpvdl2).
+    // True for decoders AeroHub can launch itself (acarsdec, dumphfdl, dumpvdl2).
     bool CanLaunch = false,
     string? ExecutablePath = null,
     string? Arguments = null,

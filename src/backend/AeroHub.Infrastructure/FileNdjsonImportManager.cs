@@ -29,6 +29,7 @@ public sealed class FileNdjsonImportManager(
     public const string RemoteIdImportId = "local-remote-id-json";
     public const string DumpHfdlImportId = "sample-dumphfdl-json";
     public const string DumpVdl2ImportId = "sample-dumpvdl2-json";
+    public const string AcarsdecImportId = "sample-acarsdec-json";
     public const string SatcomImportId = "sample-satcom-json";
     public const string RadioSondeImportId = "local-radiosonde-json";
 
@@ -43,6 +44,7 @@ public sealed class FileNdjsonImportManager(
         new ImportSourceDefinition(RemoteIdImportId, "Local Remote ID commercial drone sample", "remote-id", "commercial-drone-sample.ndjson", "application/x-ndjson; domain=remote-id"),
         new ImportSourceDefinition(DumpHfdlImportId, "Sample dumphfdl decoded output", "hfdl", "sample-dumphfdl.ndjson", "application/x-ndjson; domain=dumphfdl"),
         new ImportSourceDefinition(DumpVdl2ImportId, "Sample dumpvdl2 decoded output", "vdl2", "sample-dumpvdl2.ndjson", "application/x-ndjson; domain=dumpvdl2"),
+        new ImportSourceDefinition(AcarsdecImportId, "Sample acarsdec VHF ACARS output", "acars", "sample-acarsdec.ndjson", "application/x-ndjson; domain=acarsdec"),
         new ImportSourceDefinition(SatcomImportId, "Sample SATCOM Aero decoded output", "satcom", "sample-satcom.ndjson", "application/x-ndjson; domain=satcom-aero"),
         new ImportSourceDefinition(RadioSondeImportId, "Local radiosonde telemetry sample", "radiosonde", "local-radiosonde-telemetry.ndjson", "application/x-ndjson; domain=radiosonde"),
     }.ToDictionary(source => source.Id, StringComparer.OrdinalIgnoreCase);
@@ -191,6 +193,7 @@ public sealed class FileNdjsonImportManager(
                 cancellationToken),
             DumpHfdlImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumphfdl"), cancellationToken),
             DumpVdl2ImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumpvdl2"), cancellationToken),
+            AcarsdecImportId => RunNdjsonImportAsync(source, reader, origin, new AcarsdecImportMapper(CreateExternalDecoderMapper("acarsdec")), cancellationToken),
             SatcomImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("satcom-import"), cancellationToken),
             _ => throw new InvalidOperationException($"Unknown import source '{source.Id}'.")
         };

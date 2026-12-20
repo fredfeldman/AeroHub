@@ -5,6 +5,7 @@ export type DecoderLaunch = { executablePath: string; arguments: string }
 
 /** Example arguments per decoder, shown as placeholders: the device, then frequencies. */
 const EXAMPLE_ARGUMENTS: Record<string, string> = {
+  acarsdec: '--rtlsdr 0 -g 40 136.650 136.800 136.975',
   dumphfdl: '--soapysdr driver=airspyhf --sample-rate 912000 8927 8948 8960 8977',
   dumpvdl2: '--rtlsdr 0 --gain 40 136725000 136975000',
 }

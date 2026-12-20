@@ -60,7 +60,7 @@ export const IMPORT_JOBS = {
   },
 } satisfies Record<string, ImportJob>
 
-/** dumphfdl and dumpvdl2 share one status line. */
+/** dumphfdl, dumpvdl2 and acarsdec share one status line. */
 export function externalDecoderImportJob(importId: string, label: string): ImportJob {
   return {
     statusKey: 'external',

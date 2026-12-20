@@ -34,7 +34,7 @@ public sealed record FeederSettings(
     bool AutoStart = false);
 
 /// <summary>
-/// How to launch an external decoder (dumphfdl, dumpvdl2). Arguments are the decoder's own
+/// How to launch an external decoder (acarsdec, dumphfdl, dumpvdl2). Arguments are the decoder's own
 /// device and frequency options; AeroHub adds its JSON output option itself.
 /// </summary>
 public sealed record ExternalDecoderSettings(

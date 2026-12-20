@@ -116,6 +116,29 @@ public sealed class ExternalDecoderProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task A_launched_acarsdec_publishes_vhf_acars_with_its_own_output_option()
+    {
+        File.WriteAllLines(Path.Combine(_directory, "frames.ndjson"), [AcarsdecJsonAdapterTests.DownlinkMessage, "Found 1 device(s):"]);
+        var executable = WriteFakeDecoder("acarsdec", keepRunning: true);
+        var bus = new InMemoryMessageBus();
+        using var manager = CreateManager(bus);
+
+        await manager.StartAsync("acarsdec", new ExternalDecoderStartRequest(executable, "--rtlsdr 0 136.800"));
+        await WaitUntil(() => manager.GetProcesses().Single(process => process.Id == "acarsdec").LinesRead == 2 && bus.GetRecent(5).Count == 1);
+
+        var message = Assert.Single(bus.GetRecent(5));
+        Assert.Equal("N812VA", message.AircraftIdentifier);
+        Assert.Equal("VHF ACARS", message.Transport);
+        Assert.Equal("acarsdec:stdout:1", message.Provenance.RawReference);
+        Assert.Equal("acarsdec 4.1", manager.GetProcesses().Single(process => process.Id == "acarsdec").DetectedVersion);
+        Assert.Contains(manager.GetDiagnostics(50), diagnostic => diagnostic.Code == "EXTERNAL_DECODER_STDERR"
+            && diagnostic.Message.Contains(ExternalDecoderProcessManager.AcarsdecJsonOutputArgument)
+            && !diagnostic.Message.Contains(ExternalDecoderProcessManager.JsonOutputArgument));
+
+        await manager.StopAsync("acarsdec");
+    }
+
+    [Fact]
     public async Task A_decoder_that_keeps_exiting_fails_after_its_restart_limit()
     {
         var executable = WriteFakeDecoder("dumpvdl2", keepRunning: false);
