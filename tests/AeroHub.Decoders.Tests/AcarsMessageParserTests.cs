@@ -86,6 +86,23 @@ public class AcarsMessageParserTests
         Assert.Equal("H", message.Acars?.UnconsumedText);
     }
 
+    [Fact]
+    public void A_label_the_decoder_framed_is_trusted_even_when_it_is_not_two_letters_or_digits()
+    {
+        var parser = new AcarsMessageParser();
+
+        var known = parser.Parse(CreateInput("_d") with { KnownLabel = "_d" });
+        var guessed = parser.Parse(CreateInput("_d"));
+        // A known label that the payload doesn't start with is ignored.
+        var mismatched = parser.Parse(CreateInput("H1 #DFB TEXT") with { KnownLabel = "_d" });
+
+        Assert.Equal("_d", known.Acars?.Label);
+        Assert.Equal("General response observed", known.Acars?.ApplicationCategory);
+        Assert.DoesNotContain(known.Warnings, warning => warning.Code == "ACARS_MISSING_LABEL");
+        Assert.Null(guessed.Acars?.Label);
+        Assert.Equal("H1", mismatched.Acars?.Label);
+    }
+
     private static AcarsParserInput CreateInput(
         string rawPayload,
         IngestionPath ingestionPath = IngestionPath.FixtureReplay,

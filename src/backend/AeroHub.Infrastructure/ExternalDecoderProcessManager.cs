@@ -28,7 +28,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
     private const int MaximumDiagnostics = 200;
     private const int MaximumArgumentLength = 2000;
-    private const int MaximumOutputLineLength = 64 * 1024;
+    private const int MaximumOutputLineLength = ImportRules.MaximumDecoderRecordBytes;
     private const int DuplicateWindow = 500;
     private static readonly TimeSpan DuplicateMaxAge = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StableRunTime = TimeSpan.FromSeconds(60);

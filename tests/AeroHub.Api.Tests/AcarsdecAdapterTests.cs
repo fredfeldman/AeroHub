@@ -3,6 +3,7 @@ using AeroHub.Core;
 using AeroHub.Decoders.Acars;
 using AeroHub.Infrastructure;
 using AeroHub.Infrastructure.ExternalDecoders;
+using AeroHub.Infrastructure.Imports;
 
 namespace AeroHub.Api.Tests;
 
@@ -41,7 +42,18 @@ public class AcarsdecJsonAdapterTests
         Assert.Equal("N201AA", record.AircraftIdentifier);
         Assert.Equal("ground-to-air", record.Direction);
         Assert.Equal("ACK 5", record.AcknowledgementState);
+        Assert.Equal("_d", record.Label);
+        Assert.Equal("A", record.BlockId);
         Assert.Null(record.SourceVersion);
+    }
+
+    [Fact]
+    public void The_del_label_is_spelled_out()
+    {
+        var record = AcarsdecJsonAdapter.Convert("{\"label\":\"_\\u007f\",\"block_id\":\"B\",\"tail\":\"N201AA\"}").Record!;
+
+        Assert.Equal("_DEL", record.Label);
+        Assert.Equal("_DEL", record.Payload);
     }
 
     [Fact]
@@ -101,10 +113,54 @@ public class AcarsdecImportTests
         Assert.All(messages, message => Assert.Equal("VHF ACARS", message.Transport));
         Assert.All(messages, message => Assert.Equal("acarsdec", message.Provenance.SourceApp));
         Assert.Contains(messages, message => message.AircraftIdentifier == "N812VA" && message.FrequencyMHz == 136.8);
-        Assert.Contains(messages, message => message.AircraftIdentifier == "N201AA");
+        var uplink = Assert.Single(messages, message => message.AircraftIdentifier == "N201AA");
+        Assert.Equal("_d", uplink.Acars?.Label);
+        Assert.DoesNotContain(uplink.Warnings, warning => warning.Code == "ACARS_MISSING_LABEL");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_DUPLICATE_RECORD");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_NO_MESSAGE");
         Assert.Contains(diagnostics, diagnostic => diagnostic.Code == "IMPORT_SCHEMA_MISMATCH");
+    }
+
+    [Fact]
+    public async Task Repeated_uplinks_are_kept_but_a_retransmitted_block_is_not()
+    {
+        var (manager, bus) = CreateManager();
+        string Uplink(string blockId, double timestamp) =>
+            $$"""{"timestamp":{{timestamp}},"freq":136.65,"mode":"2","label":"_d","block_id":"{{blockId}}","ack":"5","tail":"N201AA"}""";
+
+        var result = await Upload(manager, Uplink("A", 1788800400), Uplink("B", 1788800440), Uplink("B", 1788800441));
+
+        Assert.Equal(2, result.AcceptedRecords);
+        Assert.Equal(1, result.RejectedRecords);
+        Assert.Equal(2, bus.GetRecent(10).Count);
+    }
+
+    [Fact]
+    public async Task Uploaded_lines_with_a_large_libacars_payload_are_accepted()
+    {
+        var (manager, bus) = CreateManager();
+        var report = string.Join(',', Enumerable.Repeat("""{"basic_report":{"lat":41.9,"lon":-87.6,"alt":35000}}""", 80));
+        var libacars = "{\"arinc622\":{\"adsc\":{\"tags\":[" + report + "]}}}";
+        var line = $$"""{"timestamp":1788800400,"freq":136.8,"mode":"2","label":"H1","block_id":"3","tail":"N812VA","msgno":"D22A","text":"/ADS.N812VA07EE","libacars":{{libacars}}}""";
+        Assert.True(line.Length > ImportRules.MaximumRecordBytes);
+
+        var result = await Upload(manager, line);
+
+        Assert.Equal(1, result.AcceptedRecords);
+        Assert.Single(bus.GetRecent(10));
+    }
+
+    private static (FileNdjsonImportManager Manager, InMemoryMessageBus Bus) CreateManager()
+    {
+        var clock = new SystemClock();
+        var bus = new InMemoryMessageBus();
+        return (new FileNdjsonImportManager(bus, clock, new AcarsMessageParser(), new InMemoryAircraftTrackStore(clock), new EmptyRegistry()), bus);
+    }
+
+    private static Task<ImportReplayResult> Upload(FileNdjsonImportManager manager, params string[] lines)
+    {
+        var content = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', lines)));
+        return manager.ImportFileAsync(FileNdjsonImportManager.AcarsdecImportId, content, "acars.json");
     }
 
     private sealed class EmptyRegistry : IAircraftRegistryLookup

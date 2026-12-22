@@ -193,7 +193,7 @@ public sealed class FileNdjsonImportManager(
                 cancellationToken),
             DumpHfdlImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumphfdl"), cancellationToken),
             DumpVdl2ImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("dumpvdl2"), cancellationToken),
-            AcarsdecImportId => RunNdjsonImportAsync(source, reader, origin, new AcarsdecImportMapper(CreateExternalDecoderMapper("acarsdec")), cancellationToken),
+            AcarsdecImportId => RunNdjsonImportAsync(source, reader, origin, new AcarsdecImportMapper(CreateExternalDecoderMapper("acarsdec")), cancellationToken, ImportRules.MaximumDecoderRecordBytes),
             SatcomImportId => RunNdjsonImportAsync(source, reader, origin, CreateExternalDecoderMapper("satcom-import"), cancellationToken),
             _ => throw new InvalidOperationException($"Unknown import source '{source.Id}'.")
         };
@@ -209,7 +209,8 @@ public sealed class FileNdjsonImportManager(
         TextReader reader,
         string origin,
         IImportRecordMapper<TRecord> mapper,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maximumRecordBytes = ImportRules.MaximumRecordBytes)
     {
         SetState(source.Id, SourceState.Starting, 0, 0, null);
 
@@ -221,7 +222,7 @@ public sealed class FileNdjsonImportManager(
 
         // An over-long line is cut at one character past the limit as it is read (and then
         // rejected), so an upload with no newlines is never held as one huge string.
-        var lines = new BoundedLineReader(reader, ImportRules.MaximumRecordBytes);
+        var lines = new BoundedLineReader(reader, maximumRecordBytes);
 
         while (await lines.ReadLineAsync(cancellationToken) is { } line)
         {
@@ -233,7 +234,7 @@ public sealed class FileNdjsonImportManager(
             }
 
             var context = new ImportRecordContext(source, origin, lineNumber);
-            var outcome = line.Length > ImportRules.MaximumRecordBytes
+            var outcome = line.Length > maximumRecordBytes
                 ? ImportOutcome.Reject("IMPORT_RECORD_OVERSIZED", $"{mapper.RecordLabel} exceeded the maximum size and was quarantined.")
                 : await DeserializeAndMapAsync(line, mapper, context, cancellationToken);
 

@@ -60,12 +60,16 @@ public static class AcarsdecJsonAdapter
 
         var text = GetString(root, "text") ?? string.Empty;
 
+        // "_" followed by DEL is the _DEL label (a general response); spell it out rather
+        // than store a control character.
+        label = label.Trim() == "_\u007f" ? "_DEL" : label.Trim();
+
         // acarsdec 3.x keeps the registration's leading dots (".N842UA"); 4.x strips them.
         var tail = GetString(root, "tail")?.TrimStart('.').Trim();
         var blockId = GetString(root, "block_id");
 
         var record = new ExternalDecoderRecord(
-            Payload: $"{label.Trim()} {text}".Trim(),
+            Payload: $"{label} {text}".Trim(),
             Kind: AviationMessageKind.Acars,
             Transport: Transport,
             SourceApp: SourceApp,
@@ -78,7 +82,9 @@ public static class AcarsdecJsonAdapter
             FrequencyMHz: GetNumber(root, "freq") is { } frequency and > 0 and < 1000 ? Math.Round(frequency, 3) : null,
             AircraftIdentifier: string.IsNullOrEmpty(tail) ? null : tail,
             MessageReference: GetString(root, "msgno"),
-            AcknowledgementState: GetAcknowledgement(root));
+            AcknowledgementState: GetAcknowledgement(root),
+            Label: label,
+            BlockId: blockId);
 
         return new DumpDecoderLine(DumpDecoderLineKind.Message, record, version, null);
     }

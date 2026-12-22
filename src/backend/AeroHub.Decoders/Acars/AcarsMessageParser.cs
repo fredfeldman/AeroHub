@@ -24,7 +24,9 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
 
         var tokenMatches = TokenExpression().Matches(trimmedPayload);
         var tokens = tokenMatches.Select(match => match.Value).ToArray();
-        var label = tokens.Length > 0 && IsLabel(tokens[0]) ? tokens[0].ToUpperInvariant() : null;
+        var label = !string.IsNullOrWhiteSpace(input.KnownLabel) && tokens.Length > 0 && string.Equals(tokens[0], input.KnownLabel, StringComparison.Ordinal)
+            ? input.KnownLabel
+            : tokens.Length > 0 && IsLabel(tokens[0]) ? tokens[0].ToUpperInvariant() : null;
 
         if (label is null)
         {
@@ -92,6 +94,7 @@ public sealed partial class AcarsMessageParser : IAcarsMessageParser
             "H1" => ("H1 application observed", ParserConfidence.Observed, null),
             "SQ" => ("Squitter/status observed", ParserConfidence.Observed, null),
             "MA" => ("Media/MIAM observed", ParserConfidence.Observed, null),
+            "_d" or "_DEL" => ("General response observed", ParserConfidence.Observed, null),
             _ => ("Unknown", ParserConfidence.Unknown, new AviationWarning("ACARS_UNKNOWN_LABEL", $"ACARS label '{label}' is not recognized by the starter parser.", "Info"))
         };
     }

@@ -22,4 +22,9 @@ public sealed record ExternalDecoderRecord(
     string? Channel = null,
     string? Bearer = null,
     string? GroundEndpoint = null,
-    string? ReassemblyState = null);
+    string? ReassemblyState = null,
+    // The ACARS label as the decoder framed it, when it reports one apart from the text
+    // (acarsdec does); it may be one the payload's first token couldn't be trusted to show.
+    string? Label = null,
+    // The ACARS block ID: a retransmission repeats it, the next message doesn't.
+    string? BlockId = null);

@@ -60,6 +60,12 @@ public static class ImportRules
 {
     public const int MaximumRecordBytes = 4096;
 
+    /// <summary>
+    /// A decoder's own output, which can embed a large decoded application payload (libacars
+    /// ADS-C, CPDLC or MIAM); the same limit the live decoder's stdout has.
+    /// </summary>
+    public const int MaximumDecoderRecordBytes = 64 * 1024;
+
     /// <summary>The largest file an operator may upload for one import run.</summary>
     public const long MaximumUploadBytes = 64L * 1024 * 1024;
 
