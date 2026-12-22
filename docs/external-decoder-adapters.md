@@ -8,16 +8,19 @@ Sprint 7 adds starter adapter paths for mature external decoders. These paths pr
 |---|---|---|---|---|
 | `sample-dumphfdl-json` | `dumphfdl` | HFDL | `fixtures/imports/hfdl/sample-dumphfdl.ndjson` | HFDL ACARS plus ADS-C placeholder validation |
 | `sample-dumpvdl2-json` | `dumpvdl2` | VDL2 | `fixtures/imports/vdl2/sample-dumpvdl2.ndjson` | VDL2 ACARS plus CPDLC placeholder validation |
+| `sample-acarsdec-json` | `acarsdec` | VHF ACARS | `fixtures/imports/acars/sample-acarsdec.ndjson` | acarsdec's own JSON output (not the normalized record shape), read through `AcarsdecJsonAdapter`; a saved acarsdec JSON log can be uploaded as-is |
 
 ACARS payloads route through `AcarsMessageParser`. ADS-C and CPDLC payloads are preserved as normalized placeholder messages with an `EXTERNAL_PAYLOAD_PLACEHOLDER` warning until structured application parsers are implemented.
 
 ## Launched Decoders
 
-`dumphfdl` and `dumpvdl2` run as real child processes (`ExternalDecoderProcessManager`):
+`acarsdec`, `dumphfdl` and `dumpvdl2` run as real child processes (`ExternalDecoderProcessManager`):
 
 - The executable is a name looked up on PATH or a full path, and its file name must match the decoder ID, so the endpoint can't launch an arbitrary program.
 - The operator supplies the decoder's own arguments (device and frequencies). AeroHub appends `--output decoded:json:file:path=-`.
-- Each stdout line goes through `DumpDecoderJsonAdapter`, which finds the libacars `acars` object (`hfdl.lpdu.hfnpdu.acars` or `vdl2.avlc.acars`). Its label and text become the payload, `reg` (or the aircraft's ICAO/AVLC address) the aircraft, `freq` the frequency and `t` the timestamp. `err` or a failed `crc_ok` marks the record invalid.
+- For acarsdec (plain VHF ACARS, 129–137 MHz), AeroHub appends the 4.x option `--output json:file:path=-`, unless the arguments already write JSON to stdout: `-o 4` (acarsdec 3.x), `--output json:file` or `--output json:file:path=-`. Example arguments for the local channels: `--rtlsdr 0 -g 40 136.650 136.800 136.975` (4.x) or `-o 4 -r 0 -g 40 136.650 136.800 136.975` (3.x). The frequencies must fit in the dongle's bandwidth (about 2 MHz).
+- acarsdec lines go through `AcarsdecJsonAdapter`: `label` and `text` become the payload, and the label is also passed to the ACARS parser, which trusts it, so labels such as `_d` and `_DEL` (acarsdec's `_` plus DEL, spelled out) are recognized, `tail` (leading dots removed, as 3.x keeps them) the aircraft, `msgno` the message reference, `freq` (MHz) the frequency, `timestamp` (Unix seconds) the original time and `station_id` the station. A numeric `block_id` is a downlink (air-to-ground), a letter an uplink. `ack` is recorded as `NAK` or `ACK {block}`. acarsdec only prints messages whose CRC passed, so every message is valid. Route lines (`routejson` / `-o 5`) are counted as frames without a message. The block ID is part of the duplicate key, so a retransmitted block is dropped but a repeated uplink (which has no message number) is kept. Uploaded acarsdec logs allow lines up to 64 KB, as the live decoder does, since libacars can embed large decoded payloads; other imports keep the 4 KB limit.
+- dumphfdl/dumpvdl2 lines go through `DumpDecoderJsonAdapter`, which finds the libacars `acars` object (`hfdl.lpdu.hfnpdu.acars` or `vdl2.avlc.acars`). Its label and text become the payload, `reg` (or the aircraft's ICAO/AVLC address) the aircraft, `freq` the frequency and `t` the timestamp. `err` or a failed `crc_ok` marks the record invalid.
 - The record then goes through `ExternalDecoderImportMapper`, as the sample imports do, with a bounded duplicate window of the last 500 payloads and raw references `{processId}:stdout:{line}`.
 - Frames with no ACARS (squitters, link management) are counted, not published. Non-JSON output is reported on the 1st, 10th, 100th... line.
 - The first 20 stderr lines become `EXTERNAL_DECODER_STDERR` diagnostics, and the last one is quoted when the process exits.
@@ -28,6 +31,7 @@ ACARS payloads route through `AcarsMessageParser`. ADS-C and CPDLC payloads are 
 
 Process state is tracked for:
 
+- `acarsdec`
 - `dumphfdl`
 - `dumpvdl2`
 - `dump1090`

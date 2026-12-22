@@ -142,7 +142,7 @@ export type ExternalDecoderProcess = {
   lastStartedAtUtc?: string
   lastStoppedAtUtc?: string
   lastError?: string
-  /** True for decoders AeroHub launches itself (dumphfdl, dumpvdl2). */
+  /** True for decoders AeroHub launches itself (acarsdec, dumphfdl, dumpvdl2). */
   canLaunch?: boolean
   executablePath?: string
   arguments?: string

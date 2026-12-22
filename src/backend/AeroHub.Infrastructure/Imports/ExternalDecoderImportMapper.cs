@@ -43,10 +43,12 @@ public sealed class ExternalDecoderImportMapper(
             return ImportOutcome.Reject("IMPORT_LINK_VALIDATION_FAILED", "External decoder record reported failed link validation and was quarantined.");
         }
 
-        // The same aircraft and message number with the same text is a retransmission (or the
-        // same frame heard twice). The text alone is not: many aircraft send identical canned
-        // reports and empty-text labels, and each of those is a real message.
-        if (!RememberPayload($"{record.AircraftIdentifier}|{record.MessageReference}|{payload}"))
+        // The same aircraft, message number and block ID with the same text is a retransmission
+        // (or the same frame heard twice). The text alone is not: many aircraft send identical
+        // canned reports and empty-text labels, and each of those is a real message. Uplinks
+        // carry no message number, so the block ID is what tells a repeated acknowledgement
+        // to the same aircraft apart from a retransmitted one.
+        if (!RememberPayload($"{record.AircraftIdentifier}|{record.MessageReference}|{record.BlockId}|{payload}"))
         {
             return ImportOutcome.Reject(DuplicateRecordCode, "External decoder record duplicated an earlier message from the same aircraft and was quarantined.");
         }
@@ -76,7 +78,8 @@ public sealed class ExternalDecoderImportMapper(
                 record.FrequencyMHz,
                 record.Transport ?? domain.ToUpperInvariant(),
                 // Decoders report the registration or address next to the payload.
-                string.IsNullOrWhiteSpace(record.AircraftIdentifier) ? null : record.AircraftIdentifier))
+                string.IsNullOrWhiteSpace(record.AircraftIdentifier) ? null : record.AircraftIdentifier,
+                string.IsNullOrWhiteSpace(record.Label) ? null : record.Label))
             : CreatePlaceholderMessage(sequence, receivedAtUtc, kind, payload, record, provenance, domain);
 
         if (kind == AviationMessageKind.AdsC)

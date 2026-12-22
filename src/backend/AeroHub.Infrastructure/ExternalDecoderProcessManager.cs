@@ -9,25 +9,31 @@ using AeroHub.Infrastructure.Imports;
 namespace AeroHub.Infrastructure;
 
 /// <summary>
-/// Supervises the external decoders. dumphfdl and dumpvdl2 are launched as real processes
-/// with JSON output on stdout; every line goes through <see cref="DumpDecoderJsonAdapter"/>
-/// and the same mapper the sample imports use. A decoder that exits on its own is restarted
+/// Supervises the external decoders. dumphfdl, dumpvdl2 and acarsdec are launched as real
+/// processes with JSON output on stdout; every line goes through <see cref="DumpDecoderJsonAdapter"/>
+/// (or <see cref="AcarsdecJsonAdapter"/> for acarsdec) and the same mapper the sample imports use. A decoder that exits on its own is restarted
 /// with a growing delay until it reaches its restart limit. The scenario simulation is kept
 /// for exercising the UI without a decoder installed.
 /// </summary>
 public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManager, IDisposable
 {
-    /// <summary>Added to every launch so the decoder writes one JSON frame per line to stdout.</summary>
+    /// <summary>Added to every dumphfdl/dumpvdl2 launch so the decoder writes one JSON frame per line to stdout.</summary>
     public const string JsonOutputArgument = "--output decoded:json:file:path=-";
+
+    /// <summary>
+    /// Added to an acarsdec launch (4.x syntax) unless its arguments already write JSON to
+    /// stdout, as acarsdec 3.x does with <c>-o 4</c>.
+    /// </summary>
+    public const string AcarsdecJsonOutputArgument = "--output json:file:path=-";
 
     private const int MaximumDiagnostics = 200;
     private const int MaximumArgumentLength = 2000;
-    private const int MaximumOutputLineLength = 64 * 1024;
+    private const int MaximumOutputLineLength = ImportRules.MaximumDecoderRecordBytes;
     private const int DuplicateWindow = 500;
     private static readonly TimeSpan DuplicateMaxAge = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StableRunTime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan StatePublishInterval = TimeSpan.FromSeconds(1);
-    private static readonly HashSet<string> LaunchableDecoders = new(StringComparer.OrdinalIgnoreCase) { "dumphfdl", "dumpvdl2" };
+    private static readonly HashSet<string> LaunchableDecoders = new(StringComparer.OrdinalIgnoreCase) { "acarsdec", "dumphfdl", "dumpvdl2" };
 
     private readonly IClock _clock;
     private readonly IMessageBus? _messageBus;
@@ -58,7 +64,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
 
         var saved = _settingsStore?.GetSettings().ExternalDecoders ?? [];
 
-        foreach (var (id, name) in new[] { ("dumphfdl", "dumphfdl HFDL decoder"), ("dumpvdl2", "dumpvdl2 VDL2 decoder"), ("dump1090", "dump1090 ADS-B decoder") })
+        foreach (var (id, name) in new[] { ("acarsdec", "acarsdec VHF ACARS decoder"), ("dumphfdl", "dumphfdl HFDL decoder"), ("dumpvdl2", "dumpvdl2 VDL2 decoder"), ("dump1090", "dump1090 ADS-B decoder") })
         {
             var settings = saved.FirstOrDefault(entry => string.Equals(entry.ProcessId, id, StringComparison.OrdinalIgnoreCase));
             var canLaunch = LaunchableDecoders.Contains(id);
@@ -352,6 +358,49 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         throw new InvalidOperationException($"{executablePath} was not found on PATH. Install it or give the full path to the executable.");
     }
 
+    /// <summary>
+    /// The option AeroHub adds so the decoder writes JSON lines to stdout. acarsdec's differs
+    /// by version, so it isn't added when the operator's arguments already ask for JSON on
+    /// stdout (<c>-o 4</c> for 3.x, or a 4.x <c>--output json:file</c> without a path or to <c>-</c>).
+    /// </summary>
+    public static string OutputArgumentFor(string processId, string arguments)
+    {
+        if (!IsAcarsdec(processId))
+        {
+            return JsonOutputArgument;
+        }
+
+        var tokens = arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        for (var index = 0; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            var next = index + 1 < tokens.Length ? tokens[index + 1] : null;
+
+            if (token == "-o4" || (token == "-o" && next == "4"))
+            {
+                return string.Empty;
+            }
+
+            if (token == "--output" && next is { } output
+                && (output == "json:file" || output.StartsWith("json:file:path=-", StringComparison.Ordinal)))
+            {
+                return string.Empty;
+            }
+        }
+
+        return AcarsdecJsonOutputArgument;
+    }
+
+    private static bool IsAcarsdec(string processId) => string.Equals(processId, "acarsdec", StringComparison.OrdinalIgnoreCase);
+
+    private static string DomainFor(string processId) => processId.ToLowerInvariant() switch
+    {
+        "acarsdec" => "acars",
+        "dumphfdl" => "hfdl",
+        _ => "vdl2",
+    };
+
     private static bool IsBatchFile(string path) =>
         Path.GetExtension(path).Equals(".cmd", StringComparison.OrdinalIgnoreCase)
         || Path.GetExtension(path).Equals(".bat", StringComparison.OrdinalIgnoreCase);
@@ -452,7 +501,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
     {
         var startInfo = new ProcessStartInfo(running.ExecutablePath)
         {
-            Arguments = $"{running.Arguments} {JsonOutputArgument}".Trim(),
+            Arguments = $"{running.Arguments} {OutputArgumentFor(processId, running.Arguments)}".Trim(),
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -486,7 +535,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
             new ImportSourceDefinition(
                 $"live-{processId}",
                 $"{processId} live decoder",
-                processId == "dumphfdl" ? "hfdl" : "vdl2",
+                DomainFor(processId),
                 "stdout",
                 $"application/json; decoder={processId}"));
 
@@ -531,7 +580,7 @@ public sealed class ExternalDecoderProcessManager : IExternalDecoderProcessManag
         output.LastOutputAtUtc = _clock.UtcNow;
         var converted = line.Length > MaximumOutputLineLength
             ? new DumpDecoderLine(DumpDecoderLineKind.Malformed, null, null, $"Output line exceeded {MaximumOutputLineLength} characters.")
-            : DumpDecoderJsonAdapter.Convert(line);
+            : IsAcarsdec(processId) ? AcarsdecJsonAdapter.Convert(line) : DumpDecoderJsonAdapter.Convert(line);
 
         if (converted.Version is { } version && version != output.Version)
         {
