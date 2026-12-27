@@ -70,6 +70,7 @@ builder.Services.AddHttpClient("planespotters", client =>
 });
 builder.Services.AddSingleton<IAircraftPhotoLookup, PlanespottersPhotoLookup>();
 builder.Services.AddSingleton<IImportManager, FileNdjsonImportManager>();
+builder.Services.AddSingleton<ILiveDecoderInput, LiveDecoderInput>();
 builder.Services.AddSingleton<ISyntheticRfStreamService, SyntheticRfStreamService>();
 builder.Services.AddSingleton<IExternalDecoderProcessManager, ExternalDecoderProcessManager>();
 builder.Services.AddSingleton<IHardwareSourceManager, HardwareSourceManager>();
@@ -134,6 +135,7 @@ app.MapGet("/api/health", (IHostEnvironment environment) =>
             "sbs-feeder",
             "external-decoder-processes",
             "import-file-upload",
+            "live-decoder-input",
             "aircraft-emergency-alerts",
             "decoder-settings-persistence"
         ]))
@@ -373,6 +375,13 @@ app.MapPost("/api/imports/{importId}/upload", async (HttpContext context, string
     return Results.Ok(await importManager.ImportFileAsync(importId, context.Request.Body, fileName ?? "file", cancellationToken));
 })
 .WithName("UploadImport")
+.WithOpenApi();
+
+// For other programs on this computer that decode ACARS, VDL2 or HFDL: they post what they
+// heard every few seconds.
+app.MapPost("/api/live/decoders", async (LiveDecoderBatch batch, ILiveDecoderInput liveDecoderInput, CancellationToken cancellationToken) =>
+    await liveDecoderInput.AcceptAsync(batch, cancellationToken))
+.WithName("AcceptLiveDecoderBatch")
 .WithOpenApi();
 
 app.MapGet("/api/imports/dump1090/status", (IDump1090NetworkImportManager dump1090ImportManager) =>

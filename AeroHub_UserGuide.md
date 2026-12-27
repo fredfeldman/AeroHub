@@ -239,6 +239,8 @@ For live VHF ACARS, start acarsdec with an RTL-SDR and the local channels, for e
 
 dump1090 is not launched; connect to it from the dump1090 section instead. The simulated crash/timeout/malformed-output/restart-limit scenarios remain for testing status handling, and are refused while a decoder is running. Sample imports remain available independently.
 
+Decoder Test can send what it receives on VDL2, ACARS and HFDL straight to AeroHub: turn on **Send aircraft to AeroHub** in its Receiver pane. Nothing needs starting here. The positions appear as aircraft tracks at the time each aircraft reported, with sources such as `ADS-C over HFDL`, and the messages appear in Messages. Tracks marked `Approximate` are right only to about 11 km and never replace a more precise position.
+
 ## 13. WEFAX
 
 WEFAX currently provides synthetic replay and controls to exercise its image and status workflow:
@@ -283,6 +285,7 @@ The local API uses `http://localhost:5157` for the packaged app and the document
 | `GET /api/messages/recent?limit=50` | Recent normalized messages. |
 | `GET /api/imports` | Import source states and counters. |
 | `GET /api/imports/diagnostics?limit=50` | Recent import diagnostics. |
+| `POST /api/live/decoders` | Live ACARS messages and positions from another program, such as Decoder Test. |
 | `GET /api/aircraft` | Current non-stale aircraft tracks. |
 | `GET /api/aircraft/{id}/history?limit=300` | Position history for a track. URL-encode identifiers containing special characters. |
 | `GET /api/remote-id/observations?limit=100` | Recent persisted Remote ID observations (maximum retained window: 1,000). |

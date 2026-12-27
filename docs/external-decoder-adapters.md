@@ -27,6 +27,10 @@ ACARS payloads route through `AcarsMessageParser`. ADS-C and CPDLC payloads are 
 - A decoder that exits on its own is restarted after 2, 4 and 8 seconds, then marked `Failed`; a run of a minute or more resets the count.
 - Executable, arguments and whether it was running are saved in settings (`externalDecoders`), so a running decoder starts again with AeroHub.
 
+## Live Input from Other Programs
+
+A program that decodes for itself, and isn't launched by AeroHub, can post its ACARS messages and aircraft positions to `POST /api/live/decoders` every few seconds (see [api-contract.md](api-contract.md)). Decoder Test does so when *Send aircraft to AeroHub* is on in its Receiver pane. AeroHub needs no setting for it. Tracks from it name the report and link as their source, such as "ADS-C over HFDL"; "Approximate VDL2 link over VDL2" is right only to a tenth of a degree.
+
 ## Process Supervision
 
 Process state is tracked for:
